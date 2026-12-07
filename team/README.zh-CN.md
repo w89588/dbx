@@ -41,6 +41,21 @@ python3 smoke_docker.py dbx-team:local-control-plane
 - 独立复测：`python3 -B smoke_mysql.py dbx-team:local-control-plane mysql:8.4.13`。脚本用独立临时卷及合成数据，不连接现有数据库。
 - Compose 部署可用 `docker compose -f compose.yaml -f compose.mysql.yaml up --build -d`。环境中提供 `DBX_TEAM_PASSWORD_FILE`、`DBX_TEAM_MYSQL_SOURCES_FILE` 和预先建好的专用 Docker 网络名 `DBX_TEAM_MYSQL_NETWORK`；基础 Compose 不会主动接入任何数据库网络。
 
+## 批量生成用户工作空间
+
+先由团队管理员创建账号，从账号列表取得不变的空间 ID。在 Linux Docker 主机或 WSL 的 Linux 文件系统中生成新计划。以下是新部署的示例，扩容现有部署时必须保持原 Compose 项目名和原数据卷：
+
+```sh
+python3 provision_workspaces.py --out "$HOME/dbx-team-plan-1" "$OWNER_ID"
+docker compose -p dbx-team -f compose.yaml -f "$HOME/dbx-team-plan-1/compose.workspaces.json" up -d
+python3 provision_workspaces.py --reuse "$HOME/dbx-team-plan-1" --out "$HOME/dbx-team-plan-2" "$NEW_OWNER_ID"
+docker compose -p dbx-team -f compose.yaml -f "$HOME/dbx-team-plan-2/compose.workspaces.json" up -d
+```
+
+- 生成器只写文件，不操作 Docker。每个 ID 有独立工作实例、数据卷和仅与网关相连的内部网络，不发布实例端口。只有运维能应用计划。增员保留旧凭据和数据卷，不删除旧空间；应用会使网关重启，用户需重新登录。
+- 计划目录含凭据，不要提交 Git 或输出 Compose 展开配置。使用受控 Docker 主机；可访问 Docker Socket 的运维本身能读取容器环境变量。网关和工作实例都不挂载 Docker Socket。
+- 当前上限 32 个实例；工作网络默认不通外部数据库。不要为方便给所有实例加同一个数据库网络或放开原生网页。利用新建空库运行 `python3 -B smoke_provision.py dbx-team:local-control-plane` 可验证扩容与隔离。
+
 ## 同一浏览器换号
 
 - 退出、登录或修改密码会通知同源标签页重新校验会话。换号时清空页面中的草稿、查询结果与管理数据，忽略滞后的旧响应；返回页面时不使用旧账号的界面快照。
