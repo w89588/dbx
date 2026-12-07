@@ -86,6 +86,14 @@ docker compose -p dbx-team -f compose.yaml -f "$WORKSPACE_PLAN" -f compose.workb
 - 工作台请求绑定页面所属会话的非凭据标识。如果 Cookie 已由其他标签页更换，请求会在读写前被拒绝。标识不能用来登录，也不替代服务端的 Cookie 、账号和授权校验。
 - 浏览器回归：仅对新建的本机测试容器，设置 `DBX_BROWSER_TEST_ORIGIN`、`DBX_BROWSER_TEST_PASSWORD` 和 `PLAYWRIGHT_CORE`，运行 `node smoke_browser.mjs`。可用 `CHROMIUM_PATH` 指定 Chromium。脚本创建两个测试账号，验证换号、滞后响应、后退/刷新和旧标签页写入拒绝。这只验证团队控制台，不代表已接入原版 DBX 工作台。
 
+## 冷备恢复演练
+
+从 `team/` 在有 Docker 和 Python 3.11+ 的 Linux 主机上运行 `python3 -B smoke_restore.py dbx-team:local-control-plane`。先准备当前网关镜像，以及 `t8y2/dbx:0.6.78`、`mysql:8.4.13`、`python:3.12-slim`。脚本不拉镜像、不接已有服务，只创建并清理随机命名的测试项目。它在同一 Docker 主机用不同 Compose 项目名和绝对路径模拟换机；测试数据库单独保留，不属于 DBX 备份。
+
+恢复计划须同时包含网关卷、每个工作实例的数据卷、原始工作实例映射和继续使用的数据源配置。卷应在相关进程停止写入后备份，敏感配置应按秘密管理。以备份的映射调用 `provision_workspaces.py --reuse` 在目标主机生成新路径，不把重建同名用户当成恢复原空间。
+
+启动恢复实例前，校验所有档案的完整性，并在恢复专用 Compose 覆盖文件里将网关与每个工作实例的数据卷声明为 `external: true`，`name` 指向确切的恢复卷名。缺卷应立即拒绝启动，不能让 Compose 生成空卷。首次恢复只使用新的目标卷，不覆盖在用数据卷。恢复后重新登录，核对不变的用户 ID、私有 SQL 和实际可用的授权；旧会话不随备份恢复。脚本不是生产备份或恢复工具，也不涵盖数据库备份、物理换机及灾备切换。
+
 ## 正式版的技术边界与开发顺序
 
 设计见 [DBX Web / Docker 多用户与 RBAC](../docs/DBX-Web-RBAC.md)。现有 Web 代码使用单 AppState、全局注册器与后台执行器，不能只依赖前端切换目录。多个独立实例是验证真实数据隔离的开发方案，尚不等于一键开通完整工作区的生产方案。接下来接入连接仓库和原版工作台，分开实现个人与团队连接。共享连接必须按连接/组和动作显式授权，凭据只在服务端使用，管理与数据访问单独审计。按查询→导出/传输→CLI/MCP 顺序开放；未接入权限控制的路由保持关闭。
