@@ -4,6 +4,7 @@ const fields = (form) => Object.fromEntries(new FormData(form));
 const labels = {admin:'管理员',editor:'编辑',viewer:'只读'};
 let workspaceGeneration = 0;
 let workspaceRole = '';
+let disposeWorkbench;
 let workspaceContext = '';
 let authBusy = false;
 const sessionEvent = 'dbx-team-session-change-v1';
@@ -40,6 +41,8 @@ async function api(path, method='GET', body) {
 }
 function resetWorkspace() {
   ++workspaceGeneration;
+  disposeWorkbench?.();
+  disposeWorkbench = undefined;
   workspaceRole = '';
   workspaceContext = '';
   el('identity').replaceChildren();
@@ -62,6 +65,27 @@ function resetWorkspace() {
   el('account').hidden=true;
   el('login').hidden=false;
 }
+function mountWorkbench(generation) {
+  const workbench = window.DBXTeamWorkbench;
+  if (typeof workbench?.mount !== 'function') return;
+  // The Vue view receives narrowly scoped read functions, not an API client.
+  // Never read a new browser account with a previously mounted view.
+  const read = async path => {
+    if (generation !== workspaceGeneration) throw obsolete;
+    try { return await api('native/' + path); }
+    catch (error) {
+      if (error === obsolete) throw error;
+      throw Error(nativeMessages[error.message] || '无法读取工作空间，请刷新重试。');
+    }
+  };
+  disposeWorkbench = workbench.mount(el('team-read-workbench'), {
+    connections: () => read('connections'),
+    library: () => read('saved-sql'),
+    history: () => read('history'),
+    file: id => /^[A-Za-z0-9_-]{1,128}$/.test(id) ? read('saved-sql/' + id) : Promise.resolve(null)
+  });
+  el('team-native-legacy').hidden = true;
+}
 async function refresh() {
   resetWorkspace();
   const generation = workspaceGeneration;
@@ -77,6 +101,7 @@ async function refresh() {
   if (generation !== workspaceGeneration) return;
   el('workspace').elements.draft_sql.value = draft.draft_sql;
   el('account').hidden=false;
+  mountWorkbench(generation);
   el('workspace').elements.draft_sql.readOnly=me.role==='viewer';
   el('workspace').querySelector('button').disabled=me.role==='viewer';
   if(me.role==='admin') {

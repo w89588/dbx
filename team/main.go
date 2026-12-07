@@ -70,6 +70,7 @@ type service struct {
 	hashSlots    chan struct{}
 	dummy        account
 	native       nativeDirectory
+	workbench    *workbenchAssets
 	audit        *slog.Logger
 	querySources querySources
 	queryAccess  queryGrants
@@ -382,7 +383,10 @@ func (s *service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "GET" && path == "/" {
-		servePage(w)
+		s.workbench.servePage(w)
+		return
+	}
+	if s.workbench.serveAsset(w, r) {
 		return
 	}
 	if r.Method == "GET" && path == "/app.js" {
@@ -655,6 +659,10 @@ func main() {
 		log.Fatal(e)
 	}
 	if e = s.loadQuery(os.Getenv("DBX_TEAM_MYSQL_SOURCES_FILE")); e != nil {
+		log.Fatal(e)
+	}
+	s.workbench, e = loadWorkbench(os.Getenv("DBX_TEAM_WORKBENCH_DIR"))
+	if e != nil {
 		log.Fatal(e)
 	}
 	s.audit = slog.New(slog.NewJSONHandler(os.Stdout, nil))

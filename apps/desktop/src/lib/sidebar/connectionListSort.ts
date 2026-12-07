@@ -1,13 +1,9 @@
 import type { ConnectionConfig, SidebarOrderEntry, TreeNode } from "@/types/database";
 
+import { compareConnectionListNames } from "./connectionNameCompare";
+export { compareConnectionListNames } from "./connectionNameCompare";
+
 export type ConnectionListSortMode = "manual" | "asc" | "desc";
-
-const connectionNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
-/** Shared name comparator so every display-only surface sorts identically. */
-export function compareConnectionListNames(left: string, right: string): number {
-  return connectionNameCollator.compare(left, right);
-}
 
 function sortConnectionSiblingsForDisplay(nodes: readonly TreeNode[], mode: Exclude<ConnectionListSortMode, "manual">): TreeNode[] {
   const sortedConnections = nodes

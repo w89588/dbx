@@ -1,0 +1,11 @@
+services:
+  dbx-team:
+    environment:
+      DBX_TEAM_WORKBENCH_DIR: /team-workbench
+    volumes:
+      - type: bind
+        source: ${DBX_TEAM_WORKBENCH_DIR:?Select the built team/workbench-dist directory}
+        target: /team-workbench
+        read_only: true
+        bind:
+          create_host_path: false

@@ -56,6 +56,26 @@ docker compose -p dbx-team -f compose.yaml -f "$HOME/dbx-team-plan-2/compose.wor
 - 计划目录含凭据，不要提交 Git 或输出 Compose 展开配置。使用受控 Docker 主机；可访问 Docker Socket 的运维本身能读取容器环境变量。网关和工作实例都不挂载 Docker Socket。
 - 当前上限 32 个实例；工作网络默认不通外部数据库。不要为方便给所有实例加同一个数据库网络或放开原生网页。利用新建空库运行 `python3 -B smoke_provision.py dbx-team:local-control-plane` 可验证扩容与隔离。
 
+## DBX 工作台只读预览（可选）
+
+从仓库根目录按锁文件安装依赖，然后编译独立的 Vue 入口：
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm exec vite build --config apps/desktop/vite.team.config.ts
+```
+
+将生成的 `team/workbench-dist` 放在 Docker 主机，以只读方式加到已有团队 Compose 计划。从 `team/` 目录运行，延用原项目名、初始密码文件和私有工作实例计划：
+
+```sh
+export DBX_TEAM_WORKBENCH_DIR="$PWD/workbench-dist"
+docker compose -p dbx-team -f compose.yaml -f "$WORKSPACE_PLAN" -f compose.workbench.yaml up --build -d
+```
+
+- 连接、已保存 SQL 和查询历史只读浏览，使用原版数据库图标、名称排序和 SQL 搜索匹配逻辑。连接只显示名称和类型，不会连库或执行 SQL。预览不加载原版全局存储，不读取浏览器旧缓存，退出或换号卸载界面。
+- 新界面只调用已有的团队只读接口；其他原版路由仍关闭。这不是原版全功能工作台，也不改变现有团队 API 的写入授权。不加载此 Compose 文件时保留简易控制台。
+- 静态文件只应来自当前提交的可信构建，运维不要挂载用户可写目录。
+
 ## 同一浏览器换号
 
 - 退出、登录或修改密码会通知同源标签页重新校验会话。换号时清空页面中的草稿、查询结果与管理数据，忽略滞后的旧响应；返回页面时不使用旧账号的界面快照。

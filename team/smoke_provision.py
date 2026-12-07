@@ -39,7 +39,7 @@ def wait_ready(origin):
     raise RuntimeError("disposable gateway did not start")
 
 
-def smoke(image):
+def smoke(image, dist=None, win_node=None, playwright=None, chromium=None):
     assert image.startswith("dbx-team:")
     name = "dbxprovision" + secrets.token_hex(5)
     password = secrets.token_urlsafe(28)
@@ -58,10 +58,15 @@ def smoke(image):
             "127.0.0.1:4248", f"127.0.0.1:{port}"), encoding="utf-8")
         env = dict(os.environ, DBX_TEAM_PASSWORD_FILE=str(boot))
         active = None
+        workbench = []
+        if dist:
+            assert win_node and playwright and chromium
+            env["DBX_TEAM_WORKBENCH_DIR"] = dist
+            workbench = ["-f", str(Path(__file__).resolve().with_name("compose.workbench.yaml"))]
 
         def compose(*args, check=True):
             args = ["docker", "compose", "-p", name, "-f", str(base),
-                    *([] if active is None else ["-f", str(active)]), *args]
+                    *workbench, *([] if active is None else ["-f", str(active)]), *args]
             p = subprocess.run(args, env=env, check=False, capture_output=True, text=True)
             if check and p.returncode:
                 # Do not output Compose config or inspect, which can include passwords.
@@ -127,7 +132,7 @@ def smoke(image):
             assert api("GET", "native/saved-sql/same-file", cookie=bob)[0]["sql"] != found["sql"]
 
             workers = []
-            for owner in ids.values():
+            for user, owner in ids.items():
                 cid = compose("ps", "-q", "worker-" + owner)
                 status = subprocess.check_output(
                     ["docker", "inspect", "--format", "{{json .NetworkSettings}}", cid],
@@ -139,6 +144,27 @@ def smoke(image):
                 assert subprocess.check_output(
                     ["docker", "network", "inspect", "--format", "{{.Internal}}", *network["Networks"]],
                     text=True).strip() == "true"
+                if dist:
+                    addr = next(iter(network["Networks"].values()))["IPAddress"]
+                    direct = f"http://{addr}:4224"
+                    _, secret = call(direct,"POST","/api/auth/login",{"password":new[owner]["password"]})
+                    cookie = secret.split(";",1)[0]
+                    call(direct,"POST","/api/connection/save",{"configs":[{
+                        "id":"same-connection","name":user+" connection","db_type":"postgres",
+                        "host":"unused.invalid","database":"fixture","port":5432,"username":"fixture",
+                        "password":"fixture-unused-db-password"
+                    }]},cookie)
+                    call(direct,"POST","/api/history/save",{"entry":{
+                        "id":"same-history","connection_name":"fixture","database":"",
+                        "sql":f"select '{user} history';","executed_at":"2026-01-01T00:00:00Z",
+                        "execution_time_ms":1,"success":True
+                    }},cookie)
+            if dist:
+                script = Path(__file__).resolve().with_name("smoke_workbench.mjs")
+                windows_path = subprocess.check_output(["wslpath","-w",str(script)],text=True).strip()
+                subprocess.run([win_node, windows_path], input=json.dumps({
+                    "origin":origin,"password":password,"playwright":playwright,"chromium":chromium
+                }), text=True, check=True, timeout=90)
             assert workers[0].isdisjoint(workers[1])
             print("PASS: generated Compose plans, additive upgrade, retained credential and data, separate worker networks, no published worker ports")
         finally:
@@ -146,4 +172,4 @@ def smoke(image):
 
 
 if __name__ == "__main__":
-    smoke(sys.argv[1])
+    smoke(*sys.argv[1:])

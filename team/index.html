@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DBX 团队控制台（开发预览）</title><script src="/app.js" defer></script></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DBX 团队控制台（开发预览）</title><!--team-workbench-assets--><script src="/app.js" defer></script></head>
 <body><main>
 <h1>DBX 团队控制台（开发预览）</h1>
 <p>团队账号、个人 DBX 空间与显式授权的 MySQL 只读查询。</p>
@@ -8,7 +8,8 @@
 <section id="account" hidden><h2 id="identity"></h2><button id="logout">退出</button>
 <form id="password"><h3>更改密码</h3><label>原密码 <input name="old_password" type="password" required autocomplete="current-password"></label> <label>新密码 <input name="new_password" type="password" required minlength="14" autocomplete="new-password"></label> <button>保存</button></form>
 <form id="workspace"><h3>我的 SQL 草稿</h3><label>草稿 <textarea name="draft_sql" rows="12" cols="64"></textarea></label> <button>保存</button></form>
-<section aria-labelledby="native-heading">
+<div id="team-read-workbench"></div>
+<section id="team-native-legacy" aria-labelledby="native-heading">
 <h3 id="native-heading">我的 DBX 空间</h3>
 <button id="native-refresh" type="button">加载连接、保存的 SQL 和查询历史</button>
 <p id="native-status" role="status"></p>
