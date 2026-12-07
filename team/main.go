@@ -1,5 +1,5 @@
 // dbx-team is the single-instance team control plane. It never falls back to
-// the legacy shared DBX session, and does not expose the DBX data plane yet.
+// the legacy shared DBX session or a shared workspace.
 package main
 
 import (
@@ -68,6 +68,7 @@ type service struct {
 	failures    map[string]loginBudget
 	hashSlots   chan struct{}
 	dummy       account
+	native      nativeDirectory
 }
 type loginBudget struct {
 	used  int
@@ -376,6 +377,17 @@ func (s *service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(browserScript)
 		return
 	}
+	if strings.HasPrefix(path, nativePrefix) {
+		s.mu.Lock()
+		user, ok := s.current(r)
+		s.mu.Unlock()
+		if !ok {
+			failure(w, 401, "login_required")
+			return
+		}
+		s.serveNative(w, r, user)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	user, ok := s.current(r)
@@ -588,6 +600,10 @@ func main() {
 	}
 	defer lock.Close()
 	s, e := openService(root, os.Getenv("DBX_TEAM_ORIGIN"), os.Getenv("DBX_TEAM_ADMIN_PASSWORD_FILE"))
+	if e != nil {
+		log.Fatal(e)
+	}
+	s.native, e = loadNative(os.Getenv("DBX_TEAM_WORKERS_FILE"))
 	if e != nil {
 		log.Fatal(e)
 	}

@@ -2,12 +2,21 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DBX 团队控制台（开发预览）</title><script src="/app.js" defer></script></head>
 <body><main>
 <h1>DBX 团队控制台（开发预览）</h1>
-<p>已接入团队账号和个人 SQL 草稿；此入口尚不执行数据库操作。</p>
+<p>团队账号、个人草稿及独立 DBX 空间；此入口尚不执行数据库查询。</p>
 <p id="status" role="status"></p>
 <form id="login" hidden><label>用户名 <input name="username" required autocomplete="username"></label> <label>密码 <input name="password" type="password" required autocomplete="current-password"></label> <button>登录</button></form>
 <section id="account" hidden><h2 id="identity"></h2><button id="logout">退出</button>
 <form id="password"><h3>更改密码</h3><label>原密码 <input name="old_password" type="password" required autocomplete="current-password"></label> <label>新密码 <input name="new_password" type="password" required minlength="14" autocomplete="new-password"></label> <button>保存</button></form>
 <form id="workspace"><h3>我的 SQL 草稿</h3><label>草稿 <textarea name="draft_sql" rows="12" cols="64"></textarea></label> <button>保存</button></form>
+<section aria-labelledby="native-heading">
+<h3 id="native-heading">我的 DBX 空间</h3>
+<button id="native-refresh" type="button">加载连接、保存的 SQL 和查询历史</button>
+<p id="native-status" role="status"></p>
+<form id="native-save" hidden><label>名称 <input name="name" required maxlength="120"></label> <label>SQL <textarea name="sql" required rows="5" cols="64"></textarea></label> <button>保存为 DBX SQL</button></form>
+<ul id="native-files"></ul><pre id="native-sql"></pre>
+<h4>我的连接（仅查看）</h4><ul id="native-connections"></ul>
+<h4>最近查询历史</h4><ul id="native-history"></ul>
+</section>
 <section id="admin" hidden><h3>账号管理</h3><ul id="users"></ul>
 <form id="create"><label>用户名 <input name="username" required></label> <label>初始密码 <input name="password" type="password" required minlength="14" autocomplete="new-password"></label> <label>角色 <select name="role"><option value="viewer">只读</option><option value="editor">编辑</option><option value="admin">管理员</option></select></label> <button>创建</button></form>
 <form id="update"><label>用户名 <input name="username" required></label> <label>新角色 <select name="role"><option value="">保持不变</option><option value="viewer">只读</option><option value="editor">编辑</option><option value="admin">管理员</option></select></label> <label>状态 <select name="enabled"><option value="">保持不变</option><option value="yes">启用</option><option value="no">停用</option></select></label> <button>更新</button></form>

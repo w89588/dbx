@@ -1,0 +1,256 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Each configured origin is a dedicated DBX Web instance with its own
+// storage and credentials. The mapping is operator-only and keyed by the
+// immutable account ID; no browser-provided origin or account selects it.
+type nativeSpec struct {
+	Origin   string
+	Password string
+}
+
+type nativeWorker struct {
+	origin   string
+	password string
+	client   *http.Client
+	slot     chan struct{}
+	cookie   string // only accessed while holding slot
+}
+
+type nativeDirectory map[string]*nativeWorker
+
+func loadNative(path string) (nativeDirectory, error) {
+	if path == "" {
+		return nil, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, errors.New("cannot open DBX worker secret")
+	}
+	defer f.Close()
+	const limit = 256 << 10
+	payload, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(payload) > limit {
+		return nil, errors.New("invalid DBX worker secret size")
+	}
+	d := json.NewDecoder(bytes.NewReader(payload))
+	d.DisallowUnknownFields()
+	var items map[string]nativeSpec
+	if d.Decode(&items) != nil || items == nil || len(items) > maxUsers || d.Decode(&struct{}{}) != io.EOF {
+		return nil, errors.New("invalid DBX worker configuration")
+	}
+	result := make(nativeDirectory)
+	origins, passwords := map[string]bool{}, map[string]bool{}
+	transport := &http.Transport{MaxIdleConns: 32, MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second, DisableCompression: true}
+	client := &http.Client{
+		Transport:     transport,
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	for id, item := range items {
+		u, err := url.Parse(item.Origin)
+		if err != nil || !idValid(id, 16) || u.Hostname() == "" || u.User != nil ||
+			(u.Scheme != "http" && u.Scheme != "https") || (u.Path != "" && u.Path != "/") ||
+			u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+			!validPassword(item.Password) {
+			return nil, errors.New("invalid DBX worker entry")
+		}
+		host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		port := u.Port()
+		if port == "" {
+			if u.Scheme == "https" {
+				port = "443"
+			} else {
+				port = "80"
+			}
+		}
+		key := host + ":" + port
+		if origins[key] || passwords[item.Password] {
+			return nil, errors.New("DBX workers must have distinct addresses and credentials")
+		}
+		origins[key], passwords[item.Password] = true, true
+		result[id] = &nativeWorker{origin: u.Scheme + "://" + u.Host, password: item.Password, client: client, slot: make(chan struct{}, 1)}
+	}
+	return result, nil
+}
+
+const nativePrefix = "/api/team/native/"
+
+var nativeID = regexp.MustCompile("^[A-Za-z0-9_-]{1,128}$")
+
+func nativeRoute(r *http.Request) (string, bool) {
+	path := strings.TrimPrefix(r.URL.Path, nativePrefix)
+	if r.URL.RawPath != "" || strings.Contains(path, "%") {
+		return "", false
+	}
+	method := r.Method
+	if path == "connections" && method == "GET" {
+		return "/api/connection/list", true
+	}
+	if path == "saved-sql" && (method == "GET" || method == "POST") ||
+		path == "history" && method == "GET" {
+		return "/api/" + path, true
+	}
+	id, ok := strings.CutPrefix(path, "saved-sql/")
+	if ok && id != "folders" && nativeID.MatchString(id) && (method == "GET" || method == "DELETE") {
+		return "/api/saved-sql/" + id, true
+	}
+	return "", false
+}
+
+type connectionSummary struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Kind string `json:"db_type"`
+}
+
+type historySummary struct {
+	ID         string `json:"id"`
+	SQL        string `json:"sql"`
+	ExecutedAt string `json:"executed_at"`
+	Success    bool   `json:"success"`
+}
+
+// Never hand raw connection configuration or MCP detail fields to the team UI.
+func projectList[T any](body []byte) ([]byte, error) {
+	var rows []T
+	if err := json.Unmarshal(body, &rows); err != nil || rows == nil {
+		return nil, errors.New("invalid DBX list")
+	}
+	return json.Marshal(rows)
+}
+
+func (worker *nativeWorker) send(ctx context.Context, method, path string, body []byte, cookie string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, worker.origin+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) != 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	if cookie != "" {
+		req.AddCookie(&http.Cookie{Name: "dbx_session", Value: cookie})
+	}
+	return worker.client.Do(req)
+}
+
+func (worker *nativeWorker) authenticate(ctx context.Context) bool {
+	payload, _ := json.Marshal(map[string]string{"password": worker.password})
+	res, err := worker.send(ctx, "POST", "/api/auth/login", payload, "")
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+	if res.StatusCode != 200 {
+		return false
+	}
+	for _, c := range res.Cookies() {
+		if c.Name == "dbx_session" && nativeID.MatchString(c.Value) {
+			worker.cookie = c.Value
+			return true
+		}
+	}
+	return false
+}
+
+func (s *service) serveNative(w http.ResponseWriter, r *http.Request, user account) {
+	path, ok := nativeRoute(r)
+	if !ok || r.URL.RawQuery != "" {
+		failure(w, 404, "route_not_enabled")
+		return
+	}
+	if r.Method != "GET" && user.Role == "viewer" {
+		failure(w, 403, "forbidden")
+		return
+	}
+	worker := s.native[user.ID]
+	if worker == nil {
+		failure(w, 503, "workspace_worker_unavailable")
+		return
+	}
+	var body []byte
+	if r.Method == "POST" {
+		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mt != "application/json" {
+			failure(w, 415, "json_required")
+			return
+		}
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<10))
+		if err != nil || !json.Valid(body) {
+			failure(w, 400, "invalid_input")
+			return
+		}
+	}
+	select {
+	case worker.slot <- struct{}{}:
+		defer func() { <-worker.slot }()
+	default:
+		failure(w, 429, "workspace_busy")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if worker.cookie == "" && !worker.authenticate(ctx) {
+		failure(w, 503, "workspace_worker_unavailable")
+		return
+	}
+	// The worker login can take time; never dispatch under a session that was
+	// revoked or changed while waiting. In-flight operations are not rolled back.
+	s.mu.Lock()
+	current, valid := s.current(r)
+	s.mu.Unlock()
+	if !valid || current != user {
+		failure(w, 401, "login_required")
+		return
+	}
+	res, err := worker.send(ctx, r.Method, path, body, worker.cookie)
+	if err != nil {
+		failure(w, 503, "workspace_worker_unavailable")
+		return
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case 200:
+		mt, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+		b, readErr := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
+		if err != nil || mt != "application/json" || readErr != nil || len(b) > 4<<20 || !json.Valid(b) {
+			failure(w, 502, "invalid_workspace_response")
+			return
+		}
+		switch path {
+		case "/api/connection/list":
+			b, err = projectList[connectionSummary](b)
+		case "/api/history":
+			b, err = projectList[historySummary](b)
+		}
+		if err != nil {
+			failure(w, 502, "invalid_workspace_response")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(b)
+	case 400, 415, 422:
+		failure(w, 400, "invalid_input")
+	case 401:
+		worker.cookie = ""
+		failure(w, 503, "workspace_worker_unavailable")
+	default:
+		failure(w, 502, "workspace_operation_failed")
+	}
+}

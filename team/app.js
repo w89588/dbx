@@ -2,6 +2,9 @@
 const el = (id) => document.getElementById(id);
 const fields = (form) => Object.fromEntries(new FormData(form));
 const labels = {admin:'管理员',editor:'编辑',viewer:'只读'};
+let workspaceGeneration = 0;
+let workspaceRole = '';
+const nativeMessages = {workspace_worker_unavailable:'此账号尚未配置独立 DBX 空间，或独立实例暂不可用。',workspace_busy:'独立实例正在处理请求，请稍后重试。'};
 function show(text) { el('status').textContent = text; }
 async function api(path, method='GET', body) {
   const response = await fetch('/api/team/'+path, {method, headers:body === undefined ? {} : {'Content-Type':'application/json'}, body:body===undefined ? undefined : JSON.stringify(body)});
@@ -10,6 +13,11 @@ async function api(path, method='GET', body) {
   return value;
 }
 function resetWorkspace() {
+  ++workspaceGeneration;
+  workspaceRole = '';
+  el('native-save').reset();
+  el('native-save').hidden = true;
+  for (const id of ['native-status','native-files','native-sql','native-history','native-connections']) el(id).replaceChildren();
   el('workspace').elements.draft_sql.value = '';
   el('users').replaceChildren();
   el('admin').hidden=true;
@@ -18,25 +26,85 @@ function resetWorkspace() {
 }
 async function refresh() {
   resetWorkspace();
+  const generation = workspaceGeneration;
   let me;
   try { me=await api('me'); } catch (e) { if (e.message!=='login_required') show(e.message); return; }
+  if (generation !== workspaceGeneration) return;
+  workspaceRole = me.role;
   el('login').hidden=true;
   el('account').hidden=false;
   el('identity').textContent = me.username + ' · ' + labels[me.role];
   const draft=await api('workspace');
+  if (generation !== workspaceGeneration) return;
   el('workspace').elements.draft_sql.value = draft.draft_sql;
   el('workspace').elements.draft_sql.readOnly=me.role==='viewer';
   el('workspace').querySelector('button').disabled=me.role==='viewer';
   if(me.role==='admin') {
     el('admin').hidden=false;
     const users=await api('users');
+    if (generation !== workspaceGeneration) return;
     for(const user of users) {
       const li=document.createElement('li');
-      li.textContent=user.username+' · '+labels[user.role]+' · '+(user.enabled?'启用':'停用');
+      li.textContent=user.username+' · '+labels[user.role]+' · '+(user.enabled?'启用':'停用')+' · 空间 ID: '+user.id;
       el('users').append(li);
     }
   }
 }
+function nativeError(error, generation) {
+  if (generation === workspaceGeneration) el('native-status').textContent = nativeMessages[error.message] || error.message;
+}
+async function loadNative() {
+  const generation = workspaceGeneration;
+  el('native-status').textContent = '正在读取独立空间…';
+  el('native-sql').replaceChildren();
+  try {
+    const library = await api('native/saved-sql');
+    const history = await api('native/history');
+    const connections = await api('native/connections');
+    if (generation !== workspaceGeneration) return;
+    el('native-files').replaceChildren();
+    el('native-history').replaceChildren();
+    el('native-connections').replaceChildren();
+    for (const connection of connections) {
+      const item = document.createElement('li');
+      item.textContent = connection.name+' · '+connection.db_type;
+      el('native-connections').append(item);
+    }
+    for (const file of library.files) {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.textContent = file.name;
+      button.addEventListener('click', async () => {
+        try {
+          const value = await api('native/saved-sql/'+encodeURIComponent(file.id));
+          if (generation === workspaceGeneration) el('native-sql').textContent = value?.sql ?? '此 SQL 已不存在。';
+        } catch (e) { nativeError(e, generation); }
+      });
+      item.append(button);
+      el('native-files').append(item);
+    }
+    for (const entry of history) {
+      const item = document.createElement('li');
+      item.textContent = entry.executed_at+' · '+entry.sql;
+      el('native-history').append(item);
+    }
+    el('native-save').hidden = workspaceRole === 'viewer';
+    el('native-status').textContent = '已加载独立空间。';
+  } catch (e) { nativeError(e, generation); }
+}
+el('native-refresh').addEventListener('click', loadNative);
+el('native-save').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const generation = workspaceGeneration;
+  const v = fields(event.currentTarget), time = new Date().toISOString();
+  if (!v.name.trim() || !v.sql.trim()) return;
+  try {
+    await api('native/saved-sql','POST',{id:crypto.randomUUID(), connectionId:'', name:v.name.trim(), database:'', sql:v.sql, createdAt:time, updatedAt:time});
+    if (generation !== workspaceGeneration) return;
+    el('native-save').reset();
+    await loadNative();
+  } catch (e) { nativeError(e, generation); }
+});
 function bind(id, handler) {
   el(id).addEventListener('submit',async (e) => {
     e.preventDefault();
