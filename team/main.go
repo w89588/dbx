@@ -255,6 +255,13 @@ func userToken(r *http.Request) ([32]byte, bool) {
 	return sha256.Sum256([]byte(c.Value)), true
 }
 
+// A browser workspace marker is not a credential. Domain separation keeps
+// the authenticated session key out of browser JS and request headers.
+func workspaceContext(key [32]byte) string {
+	s := sha256.Sum256(append([]byte("dbx-team/browser-context/v1:"), key[:]...))
+	return hex.EncodeToString(s[:])
+}
+
 // Caller holds the state lock. Only the session's stored subject selects the workspace.
 func (s *service) current(r *http.Request) (account, bool) {
 	id, ok := userToken(r)
@@ -383,6 +390,15 @@ func (s *service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(browserScript)
 		return
 	}
+	// A tab may still display session A after another tab's login replaced the
+	// shared cookie with session B. Bind its requests to the context it loaded.
+	if expected := r.Header.Get("X-DBX-Team-Context"); expected != "" {
+		if key, ok := userToken(r); ok && subtle.ConstantTimeCompare(
+			[]byte(expected), []byte(workspaceContext(key))) != 1 {
+			failure(w, http.StatusConflict, "workspace_session_changed")
+			return
+		}
+	}
 	if strings.HasPrefix(path, nativePrefix) {
 		s.mu.Lock()
 		user, ok := s.current(r)
@@ -422,7 +438,11 @@ func (s *service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && path == "/api/team/password":
 		s.changePassword(w, r, user)
 	case r.Method == "GET" && path == "/api/team/me":
-		response(w, 200, user.public())
+		key, _ := userToken(r)
+		response(w, 200, struct {
+			publicAccount
+			Context string `json:"workspace_context"`
+		}{user.public(), workspaceContext(key)})
 	case path == "/api/team/workspace":
 		s.workspace(w, r, user)
 	case path == "/api/team/query/sources" && r.Method == "GET":

@@ -154,3 +154,54 @@ func TestMissingBootstrapAndInsecureOrigin(t *testing.T) {
 		t.Fatal("insecure upstream accepted")
 	}
 }
+
+func TestBrowserContextRejectsWritesFromThePreviousLogin(t *testing.T) {
+	s, _ := setup(t)
+	admin := signIn(t, s, "admin", pass)
+	create(t, s, admin, "alice", "editor")
+	create(t, s, admin, "bob", "editor")
+	first, second := signIn(t, s, "alice", pass), signIn(t, s, "bob", pass)
+	call := func(method, path, body string, cookie *http.Cookie, context string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, domain+"/api/team/"+path, bytes.NewBufferString(body))
+		r.AddCookie(cookie)
+		r.Header.Set("Origin", domain)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-DBX-Team-Context", context)
+		w := httptest.NewRecorder()
+		s.serveHTTP(w, r)
+		return w
+	}
+	marker := func(c *http.Cookie) string {
+		r := call("GET", "me", "", c, "")
+		expect(t, r, 200)
+		var info map[string]any
+		if err := json.Unmarshal(r.Body.Bytes(), &info); err != nil {
+			t.Fatal(err)
+		}
+		v, _ := info["workspace_context"].(string)
+		if !idValid(v, 32) || v == c.Value {
+			t.Fatal("expected a separate non-credential browser context")
+		}
+		return v
+	}
+	old, current := marker(first), marker(second)
+	if old == current {
+		t.Fatal("session contexts must differ")
+	}
+	expect(t, call("PUT", "workspace", `{"draft_sql":"alice-only"}`, first, old), 200)
+	for _, path := range []string{"workspace", "native/history", "query/run", "logout"} {
+		r := call("POST", path, "{}", second, old)
+		expect(t, r, 409)
+		if r.Body.String() != "{\"error\":\"workspace_session_changed\"}\n" {
+			t.Fatal(r.Body.String())
+		}
+	}
+	expect(t, call("PUT", "workspace", `{"draft_sql":"stale-alice"}`, second, old), 409)
+	r := call("GET", "workspace", "", second, current)
+	expect(t, r, 200)
+	if r.Body.String() != "{\"draft_sql\":\"\"}\n" {
+		t.Fatal("stale request wrote to Bob's workspace")
+	}
+	newAlice := signIn(t, s, "alice", pass)
+	expect(t, call("GET", "workspace", "", newAlice, old), 409)
+}

@@ -41,6 +41,12 @@ python3 smoke_docker.py dbx-team:local-control-plane
 - 独立复测：`python3 -B smoke_mysql.py dbx-team:local-control-plane mysql:8.4.13`。脚本用独立临时卷及合成数据，不连接现有数据库。
 - Compose 部署可用 `docker compose -f compose.yaml -f compose.mysql.yaml up --build -d`。环境中提供 `DBX_TEAM_PASSWORD_FILE`、`DBX_TEAM_MYSQL_SOURCES_FILE` 和预先建好的专用 Docker 网络名 `DBX_TEAM_MYSQL_NETWORK`；基础 Compose 不会主动接入任何数据库网络。
 
+## 同一浏览器换号
+
+- 退出、登录或修改密码会通知同源标签页重新校验会话。换号时清空页面中的草稿、查询结果与管理数据，忽略滞后的旧响应；返回页面时不使用旧账号的界面快照。
+- 工作台请求绑定页面所属会话的非凭据标识。如果 Cookie 已由其他标签页更换，请求会在读写前被拒绝。标识不能用来登录，也不替代服务端的 Cookie 、账号和授权校验。
+- 浏览器回归：仅对新建的本机测试容器，设置 `DBX_BROWSER_TEST_ORIGIN`、`DBX_BROWSER_TEST_PASSWORD` 和 `PLAYWRIGHT_CORE`，运行 `node smoke_browser.mjs`。可用 `CHROMIUM_PATH` 指定 Chromium。脚本创建两个测试账号，验证换号、滞后响应、后退/刷新和旧标签页写入拒绝。这只验证团队控制台，不代表已接入原版 DBX 工作台。
+
 ## 正式版的技术边界与开发顺序
 
 设计见 [DBX Web / Docker 多用户与 RBAC](../docs/DBX-Web-RBAC.md)。现有 Web 代码使用单 AppState、全局注册器与后台执行器，不能只依赖前端切换目录。多个独立实例是验证真实数据隔离的开发方案，尚不等于一键开通完整工作区的生产方案。接下来接入连接仓库和原版工作台，分开实现个人与团队连接。共享连接必须按连接/组和动作显式授权，凭据只在服务端使用，管理与数据访问单独审计。按查询→导出/传输→CLI/MCP 顺序开放；未接入权限控制的路由保持关闭。

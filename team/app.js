@@ -4,17 +4,49 @@ const fields = (form) => Object.fromEntries(new FormData(form));
 const labels = {admin:'管理员',editor:'编辑',viewer:'只读'};
 let workspaceGeneration = 0;
 let workspaceRole = '';
+let workspaceContext = '';
+let authBusy = false;
+const sessionEvent = 'dbx-team-session-change-v1';
+const sessionChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(sessionEvent) : null;
+const obsolete = Symbol('obsolete workspace');
+function signalSessionChange() {
+  if (sessionChannel) sessionChannel.postMessage(null);
+  else {
+    try { localStorage.setItem(sessionEvent, String(Date.now())); } catch { /* focus revalidates */ }
+  }
+}
+function recoverWorkspace() { refresh().catch(error => { if (error !== obsolete) show(error.message); }); }
+
 const nativeMessages = {workspace_worker_unavailable:'此账号尚未配置独立 DBX 空间，或独立实例暂不可用。',workspace_busy:'独立实例正在处理请求，请稍后重试。'};
 function show(text) { el('status').textContent = text; }
 async function api(path, method='GET', body) {
-  const response = await fetch('/api/team/'+path, {method, headers:body === undefined ? {} : {'Content-Type':'application/json'}, body:body===undefined ? undefined : JSON.stringify(body)});
-  const value=await response.json();
-  if (!response.ok) throw Error(value.error || '请求失败');
+  const generation = workspaceGeneration;
+  const unscoped = path === 'login' || path === 'me';
+  const context = unscoped ? '' : workspaceContext;
+  if (!unscoped && !context) throw obsolete;
+  const headers = body === undefined ? {} : {'Content-Type':'application/json'};
+  if (context) headers['X-DBX-Team-Context'] = context;
+  const response = await fetch('/api/team/'+path, {method, headers, cache:'no-store', body:body===undefined ? undefined : JSON.stringify(body)});
+  const value = await response.json();
+  if (generation !== workspaceGeneration) throw obsolete;
+  if (!response.ok) {
+    if (context && (response.status === 401 || value.error === 'workspace_session_changed')) {
+      recoverWorkspace();
+      throw obsolete;
+    }
+    throw Error(value.error || '请求失败');
+  }
   return value;
 }
 function resetWorkspace() {
   ++workspaceGeneration;
   workspaceRole = '';
+  workspaceContext = '';
+  el('identity').replaceChildren();
+  el('status').replaceChildren();
+  el('query').querySelector('button').disabled = false;
+  for (const id of ['login', 'password', 'create', 'update', 'workspace', 'query-grant']) el(id).reset();
+  el('query-grant').onchange = null;
   el('query').reset();
   el('query').hidden = true;
   el('query-grant').hidden = true;
@@ -34,15 +66,17 @@ async function refresh() {
   resetWorkspace();
   const generation = workspaceGeneration;
   let me;
-  try { me=await api('me'); } catch (e) { if (e.message!=='login_required') show(e.message); return; }
+  try { me=await api('me'); } catch (e) { if (generation === workspaceGeneration && e !== obsolete && e.message !== 'login_required') show(e.message); return; }
   if (generation !== workspaceGeneration) return;
+  if (typeof me.workspace_context !== 'string' || !/^[a-f0-9]{64}$/.test(me.workspace_context)) return;
+  workspaceContext = me.workspace_context;
   workspaceRole = me.role;
   el('login').hidden=true;
-  el('account').hidden=false;
   el('identity').textContent = me.username + ' · ' + labels[me.role];
   const draft=await api('workspace');
   if (generation !== workspaceGeneration) return;
   el('workspace').elements.draft_sql.value = draft.draft_sql;
+  el('account').hidden=false;
   el('workspace').elements.draft_sql.readOnly=me.role==='viewer';
   el('workspace').querySelector('button').disabled=me.role==='viewer';
   if(me.role==='admin') {
@@ -90,7 +124,7 @@ el('query').addEventListener('submit', async (event) => {
     el('query-result').textContent=JSON.stringify(result,null,2);
   } catch(e) {
     if(generation===workspaceGeneration) el('query-result').textContent=e.message==='query_rejected'?'查询未执行或数据库拒绝了该语句。':e.message;
-  } finally {button.disabled=false;}
+  } finally {if (generation===workspaceGeneration) button.disabled=false;}
 });
 function nativeError(error, generation) {
   if (generation === workspaceGeneration) el('native-status').textContent = nativeMessages[error.message] || error.message;
@@ -147,19 +181,74 @@ el('native-save').addEventListener('submit', async (event) => {
     await loadNative();
   } catch (e) { nativeError(e, generation); }
 });
-function bind(id, handler) {
+function bind(id, handler, {reload=false, auth=false}={}) {
   el(id).addEventListener('submit',async (e) => {
     e.preventDefault();
+    if (authBusy) return;
+    const generation = workspaceGeneration;
     const form=e.currentTarget, v=fields(form);
     for(const box of form.querySelectorAll('input[type=password]')) box.value='';
-    try { await handler(v); show('已完成'); } catch(e) { show(e.message); }
+    if (auth) authBusy = true;
+    try {
+      await handler(v);
+      if (generation !== workspaceGeneration) return;
+      if (auth) signalSessionChange();
+      if (reload) await refresh();
+      else show("已保存");
+    } catch(e) {
+      if (generation === workspaceGeneration && e !== obsolete) show(e.message);
+    } finally {
+      if (auth) {
+        authBusy = false;
+        if (reconcilePending) { reconcilePending = false; recoverWorkspace(); }
+      }
+    }
   });
 }
-bind('login',async (v)=>{await api('login','POST',v);await refresh();});
-bind('workspace',async(v)=>{await api('workspace','PUT',v);});
-bind('create',async(v)=>{await api('users','POST',v);await refresh();});
-bind('update',async(v)=>{v.enabled=v.enabled===''?undefined:v.enabled==='yes';await api('users','PATCH',v);await refresh();});
-bind('query-grant',async(v)=>{v.enabled=v.enabled==='yes';await api('query/grants','PATCH',v);await refresh();});
-bind('password',async(v)=>{await api('password','POST',v);await refresh();});
-el('logout').addEventListener('click',async()=>{try{await api('logout','POST');await refresh();show('已退出');}catch(e){show(e.message);}});
-refresh().catch((e)=>show(e.message));
+bind('login',(v)=>api('login','POST',v),{reload:true,auth:true});
+bind('workspace',(v)=>api('workspace','PUT',v));
+bind('create',(v)=>api('users','POST',v),{reload:true});
+bind('update',(v)=>{v.enabled=v.enabled===''?undefined:v.enabled==='yes';return api('users','PATCH',v);},{reload:true});
+bind('query-grant',(v)=>{v.enabled=v.enabled==='yes';return api('query/grants','PATCH',v);},{reload:true});
+bind('password',(v)=>api('password','POST',v),{reload:true,auth:true});
+let reconcilePending = false;
+function sessionChanged() {
+  if (authBusy) {
+    // Allow a pending Set-Cookie response to settle, but hide workspace data now.
+    reconcilePending = true;
+    el('account').hidden = true;
+  } else recoverWorkspace();
+}
+el('logout').addEventListener('click',async()=>{
+  if (authBusy) return;
+  authBusy = true;
+  el('account').hidden = true;
+  try {
+    await api('logout','POST');
+    signalSessionChange();
+    await refresh();
+  } catch(e) {
+    if (e !== obsolete) show(e.message);
+    // A lost response does not tell us which cookie the browser now has.
+    reconcilePending = true;
+  } finally {
+    authBusy = false;
+    if (reconcilePending) { reconcilePending = false; recoverWorkspace(); }
+  }
+});
+if (sessionChannel) sessionChannel.onmessage = sessionChanged;
+else window.addEventListener('storage', e => { if (e.key === sessionEvent) sessionChanged(); });
+window.addEventListener('pagehide', resetWorkspace);
+window.addEventListener('pageshow', e => { if (e.persisted) sessionChanged(); });
+async function verifyFocusedSession() {
+  if (authBusy || !workspaceContext) return;
+  const generation = workspaceGeneration, context = workspaceContext;
+  try {
+    const me = await api('me');
+    if (generation === workspaceGeneration && me.workspace_context !== context) sessionChanged();
+  } catch(e) {
+    if (generation === workspaceGeneration && e !== obsolete) sessionChanged();
+  }
+}
+window.addEventListener('focus', verifyFocusedSession);
+recoverWorkspace();
