@@ -78,13 +78,33 @@ function mountWorkbench(generation) {
       throw Error(nativeMessages[error.message] || '无法读取工作空间，请刷新重试。');
     }
   };
+  const query = async (path, method, body) => {
+    if (generation !== workspaceGeneration) throw obsolete;
+    try { return await api(path, method, body); }
+    catch (error) {
+      if (error === obsolete) throw error;
+      const messages = {
+        connection_not_granted: '此数据源未授权或授权已收回。',
+        query_rejected: '数据库拒绝了该查询，或者查询不符合只读限制。',
+        query_busy: '当前查询较忙，请稍后重试。',
+        invalid_input: '请检查数据源和 SQL 长度。',
+      };
+      const safe = Error(Object.hasOwn(messages, error.message) ? messages[error.message] : '无法完成查询。');
+      safe.name = error.message;
+      throw safe;
+    }
+  };
   disposeWorkbench = workbench.mount(el('team-read-workbench'), {
     connections: () => read('connections'),
     library: () => read('saved-sql'),
     history: () => read('history'),
     file: id => /^[A-Za-z0-9_-]{1,128}$/.test(id) ? read('saved-sql/' + id) : Promise.resolve(null)
+  }, {
+    sources: () => query('query/sources', 'GET'),
+    run: (id, sql) => query('query/run', 'POST', {connection_id: id, sql}),
   });
   el('team-native-legacy').hidden = true;
+  el('team-query-legacy').hidden = true;
 }
 async function refresh() {
   resetWorkspace();

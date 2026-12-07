@@ -4,21 +4,32 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 
-from smoke_native import api, docker, wait_for
+from smoke_native import api as native_api, docker, wait_for
 
 
-def smoke(image, mysql_image):
+def smoke(image, mysql_image, dist=None, win_node=None, playwright=None, chromium=None):
     for name in (image, mysql_image):
         docker("image", "inspect", name)
     tag = "dbx-query-test-" + secrets.token_hex(5)
     team, db = tag + "-team", tag + "-mysql"
     team_vol, db_vol = team + "-data", db + "-data"
     password, rootpass, reader = (secrets.token_urlsafe(24) for _ in range(3))
+
+    origin = "https://team-test.invalid"
+    if dist:
+        assert win_node and playwright and chromium
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+    def api(base, path, *args, **kwargs):
+        return native_api(base, path, *args, **kwargs, origin=origin)
 
     def sql(query):
         return subprocess.run(["docker", "exec", "-i", db, "sh", "-c",
@@ -41,10 +52,11 @@ def smoke(image, mysql_image):
 
         def start_team():
             docker("run","-d","--pull=never","--name",team,"--network",tag,"--read-only",
-                   "--cap-drop=ALL","--security-opt=no-new-privileges","-p","127.0.0.1::4224",
+                   "--cap-drop=ALL","--security-opt=no-new-privileges","-p", origin.removeprefix("http://")+":4224" if dist else "127.0.0.1::4224",
                    "-v",f"{team_vol}:/team-data","-v",f"{bootstrap}:/run/bootstrap:ro",
                    "-v",f"{sources}:/run/sources:ro","-e","DBX_TEAM_ADMIN_PASSWORD_FILE=/run/bootstrap",
-                   "-e","DBX_TEAM_MYSQL_SOURCES_FILE=/run/sources","-e","DBX_TEAM_ORIGIN=https://team-test.invalid",image)
+                   "-e","DBX_TEAM_MYSQL_SOURCES_FILE=/run/sources","-e","DBX_TEAM_ORIGIN="+origin,
+                   *(["-v",f"{dist}:/team-workbench:ro","-e","DBX_TEAM_WORKBENCH_DIR=/team-workbench"] if dist else []), image)
             port = docker("port",team,"4224/tcp")
             assert port.startswith("127.0.0.1:") and "\n" not in port
             base="http://"+port
@@ -111,6 +123,13 @@ def smoke(image, mysql_image):
             api(base,endpoint+"run","POST",valid,cookie=alice)
             api(base,endpoint+"grants","PATCH",{**grant,"enabled":False},cookie=admin)
             api(base,endpoint+"run","POST",valid,cookie=alice,expected=403)
+            if dist:
+                script = Path(__file__).resolve().with_name("smoke_workbench_query.mjs")
+                windows_path = subprocess.check_output(["wslpath","-w",str(script)], text=True).strip()
+                subprocess.run([win_node,windows_path], input=json.dumps({
+                    "origin":base,"password":password,"playwright":playwright,"chromium":chromium
+                }), text=True, check=True, timeout=100)
+                assert sql("SELECT name FROM sample.items;") == "fixture-original"
             print("PASS: real MySQL least privilege, scoped grants, denied writes, unchanged database, safe audit, persistence and revocation")
         finally:
             for name in (team,db): docker("rm","-f",name,check=False)

@@ -16,8 +16,8 @@ def docker(*args, check=True):
     return subprocess.run(["docker", *args], capture_output=True, text=True, check=check).stdout.strip()
 
 
-def api(base, path, method="GET", data=None, *, cookie=None, expected=200):
-    headers = {"Origin": "https://team-test.invalid", "Accept": "application/json"}
+def api(base, path, method="GET", data=None, *, cookie=None, expected=200, origin="https://team-test.invalid"):
+    headers = {"Origin": origin, "Accept": "application/json"}
     if cookie:
         headers["Cookie"] = cookie
     if data is not None:

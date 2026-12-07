@@ -9,12 +9,13 @@ import postgres from "../../public/icons/database/postgres.svg";
 import sqlite from "../../public/icons/database/sqlite.svg";
 import redis from "../../public/icons/database/redis.svg";
 import mongodb from "../../public/icons/database/mongodb.svg";
-import type { Connection, Folder, History, SavedFile, WorkspaceReader } from "./workbench";
+import QueryWorkspace from "./QueryWorkspace.vue";
+import type { Connection, Folder, History, QueryRunner, SavedFile, WorkspaceReader } from "./workbench";
 
-const props = defineProps<{ reader: WorkspaceReader }>();
+const props = defineProps<{ reader: WorkspaceReader; runner: QueryRunner }>();
 const logos = new Map(Object.entries({ mysql, postgres, sqlite, redis, mongodb }));
 const icon = (kind: string) => logos.get(databaseIconAssetName(kind) ?? "");
-const tab = ref<"connections" | "saved" | "history">("connections");
+const tab = ref<"connections" | "saved" | "history" | "query">("connections");
 const connections = ref<Connection[]>([]);
 const files = ref<SavedFile[]>([]);
 const folders = ref<Folder[]>([]);
@@ -89,13 +90,16 @@ onUnmounted(() => { ++generation; ++selectionVersion; });
   <section class="team-read" aria-label="DBX 只读工作台">
     <header>
       <div><strong>DBX 工作台</strong> <small>只读预览</small></div>
-      <button type="button" :disabled="loading" @click="reload"><RefreshCw :size="15" aria-hidden="true" /> 刷新</button>
+      <button v-if="tab !== 'query'" type="button" :disabled="loading" @click="reload"><RefreshCw :size="15" aria-hidden="true" /> 刷新</button>
     </header>
     <nav aria-label="工作台栏目">
       <button type="button" :aria-pressed="tab === 'connections'" @click="change('connections')"><Database :size="16" aria-hidden="true" /> 连接</button>
       <button type="button" :aria-pressed="tab === 'saved'" @click="change('saved')"><FileCode :size="16" aria-hidden="true" /> 已保存 SQL</button>
       <button type="button" :aria-pressed="tab === 'history'" @click="change('history')"><HistoryIcon :size="16" aria-hidden="true" /> 查询历史</button>
+      <button type="button" :aria-pressed="tab === 'query'" @click="change('query')"><Database :size="16" aria-hidden="true" /> MySQL 查询</button>
     </nav>
+    <QueryWorkspace v-if="tab === 'query'" :runner="runner" />
+    <template v-else>
     <input v-model="filter" type="search" aria-label="筛选当前栏目" placeholder="筛选当前栏目" autocomplete="off" />
     <p v-if="loading" role="status">正在读取当前账号的工作空间…</p>
     <p v-else-if="error" role="status">{{ error }}</p>
@@ -130,6 +134,7 @@ onUnmounted(() => { ++generation; ++selectionVersion; });
         </li>
       </ul>
       <p v-else>没有匹配的查询历史。</p>
+    </template>
     </template>
   </section>
 </template>

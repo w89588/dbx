@@ -13,8 +13,15 @@ export interface WorkspaceReader {
   file(id: string): Promise<{ sql: string } | null>;
 }
 
-export function mount(element: HTMLElement, reader: WorkspaceReader): () => void {
-  const app = createApp(Workbench, { reader });
+export interface QuerySource { id: string; name: string }
+export interface QueryResult { columns: string[]; rows: (string | null)[][]; truncated: boolean }
+export interface QueryRunner {
+  sources(): Promise<QuerySource[]>;
+  run(connectionId: string, sql: string): Promise<QueryResult>;
+}
+
+export function mount(element: HTMLElement, reader: WorkspaceReader, runner: QueryRunner): () => void {
+  const app = createApp(Workbench, { reader, runner });
   app.mount(element);
   return () => app.unmount();
 }
