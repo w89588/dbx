@@ -1,6 +1,6 @@
 # DBX Docker 团队控制台：开发预览
 
-这不是可替换现有 DBX 的团队正式版。独立构建，不改上游桌面端，不读取现有 DBX 卷。默认只开放账号管理和个人草稿；显式配置每人独立的 DBX 实例后，可查看个人连接摘要和查询历史，保存、读取及删除个人 SQL。仍不执行 SQL、不允许修改连接，不开放旧 DBX API 或 MCP。
+这不是可替换现有 DBX 的团队正式版。独立构建，不改上游桌面端，不读取现有 DBX 卷。默认只有账号与草稿；可单独配置独立 DBX 实例，以及团队共享的 MySQL 只读查询。仍不允许修改原生连接，不开放旧 DBX API 或 MCP。
 
 ## 本阶段已实现
 
@@ -31,6 +31,15 @@ python3 smoke_docker.py dbx-team:local-control-plane
 - 公开入口只开放 `GET /api/team/native/connections`（ID、名称和数据库类型）、`GET /api/team/native/history`（最近 100 条的基本信息）、`GET/POST /api/team/native/saved-sql` 和 `GET/DELETE /api/team/native/saved-sql/{id}`。浏览器不接触连接配置、内部口令或会话，也不能选择其他空间。编辑或管理员只能写本人的空间，只读不能写；未绑定实例则拒绝，不回退到公共实例。历史只能读取现有记录。停用或改角色会拒绝旧会话的后续请求，不会回滚已在执行的操作。
 - 验收命令：`python3 smoke_native.py dbx-team:local-control-plane t8y2/dbx:0.6.78`。需提前在本机加载两个镜像。脚本使用临时网络、账号和卷，不操作现有容器。
 - 已用上游发布的 v0.6.78 Linux 镜像做过 A/B 双实例验收：两边用相同记录 ID 但不同内容，SQL、历史和连接摘要互不串读；管理员不能代读；切换为只读会撤销旧会话并禁止删除；重启工作实例后数据仍保留。网关只自动重试被旧会话拒绝的读取，不重放写入。
+
+## 团队 MySQL 查询：独立于私人空间
+
+- 默认关闭。运维在网关挂载只读的 JSON Secret，通过 `DBX_TEAM_MYSQL_SOURCES_FILE` 指定文件。对象的键是连接 ID；每条记录包含 `name`、`host`、`port`（字符串）、`database`、`username`、`password`。使用不同的专用数据库账号，不复用个人或管理员凭据。默认验证 MySQL TLS；只有专用隔离 Docker 网络才可显式设置 `private_network: true`。不要将 Secret 提交到仓库、构建上下文或镜像。
+- 数据库账号必须只有目标库的直接 `SELECT ON database.*` 权限，不得有其他数据库权限、角色、委托授权或全局权限。应用以 [SHOW GRANTS](https://dev.mysql.com/doc/refman/8.4/en/show-grants.html) 和只读事务共同约束。此预览只接受字母数字库名，避免 MySQL [库级授权通配符](https://dev.mysql.com/doc/refman/8.4/en/grant.html) 扩大范围。可用独立发布库或专门的视图库缩小授权数据集，不要给敏感库整库授权。
+- 管理员按账号与连接授予或撤销查询。管理员也没有默认查询权限。配置中的目标地址、库名或凭据账号发生变化时，旧授权不迁移；轮换同一账号的口令无需重新授予。浏览器不会收到数据库主机、用户名或密码。接口只收连接 ID 和 SQL，不接受请求指定主机或数据库。撤销拒绝后续请求及撤销后尚未授权交付的结果，不保证取消已经派发给数据源的语句。
+- 单次最多 5 秒、200 行、64 列，查询只返回表格结果，超出输出体积上限会截断。不记录 SQL 或结果到审计，不接入个人 DBX 原生历史；前端单独呈现查询入口和授权入口。此阶段只验收 MySQL，不支持写权限、其他数据库、导入导出、MCP 和开通时自动分配工作实例。
+- 独立复测：`python3 -B smoke_mysql.py dbx-team:local-control-plane mysql:8.4.13`。脚本用独立临时卷及合成数据，不连接现有数据库。
+- Compose 部署可用 `docker compose -f compose.yaml -f compose.mysql.yaml up --build -d`。环境中提供 `DBX_TEAM_PASSWORD_FILE`、`DBX_TEAM_MYSQL_SOURCES_FILE` 和预先建好的专用 Docker 网络名 `DBX_TEAM_MYSQL_NETWORK`；基础 Compose 不会主动接入任何数据库网络。
 
 ## 正式版的技术边界与开发顺序
 

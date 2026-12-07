@@ -2,7 +2,7 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DBX 团队控制台（开发预览）</title><script src="/app.js" defer></script></head>
 <body><main>
 <h1>DBX 团队控制台（开发预览）</h1>
-<p>团队账号、个人草稿及独立 DBX 空间；此入口尚不执行数据库查询。</p>
+<p>团队账号、个人 DBX 空间与显式授权的 MySQL 只读查询。</p>
 <p id="status" role="status"></p>
 <form id="login" hidden><label>用户名 <input name="username" required autocomplete="username"></label> <label>密码 <input name="password" type="password" required autocomplete="current-password"></label> <button>登录</button></form>
 <section id="account" hidden><h2 id="identity"></h2><button id="logout">退出</button>
@@ -17,8 +17,17 @@
 <h4>我的连接（仅查看）</h4><ul id="native-connections"></ul>
 <h4>最近查询历史</h4><ul id="native-history"></ul>
 </section>
+<section><h3>团队 MySQL 只读查询</h3>
+<button id="query-refresh" type="button">加载已授权连接</button>
+<form id="query" hidden><label>连接 <select name="connection_id" required></select></label>
+<label>SQL <textarea name="sql" rows="5" cols="64" required></textarea></label><button>执行只读查询</button></form>
+<pre id="query-result" role="status"></pre></section>
 <section id="admin" hidden><h3>账号管理</h3><ul id="users"></ul>
 <form id="create"><label>用户名 <input name="username" required></label> <label>初始密码 <input name="password" type="password" required minlength="14" autocomplete="new-password"></label> <label>角色 <select name="role"><option value="viewer">只读</option><option value="editor">编辑</option><option value="admin">管理员</option></select></label> <button>创建</button></form>
 <form id="update"><label>用户名 <input name="username" required></label> <label>新角色 <select name="role"><option value="">保持不变</option><option value="viewer">只读</option><option value="editor">编辑</option><option value="admin">管理员</option></select></label> <label>状态 <select name="enabled"><option value="">保持不变</option><option value="yes">启用</option><option value="no">停用</option></select></label> <button>更新</button></form>
+<form id="query-grant" hidden><h3>团队查询授权</h3><label>账号 <select name="user_id" required></select></label>
+<label>连接 <select name="connection_id" required></select></label>
+<label>操作 <select name="enabled"><option value="yes">授予只读查询</option><option value="no">撤销</option></select></label>
+<button>更新授权</button><p id="query-grant-status"></p></form>
 </section></section>
 </main></body></html>

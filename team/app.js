@@ -15,6 +15,12 @@ async function api(path, method='GET', body) {
 function resetWorkspace() {
   ++workspaceGeneration;
   workspaceRole = '';
+  el('query').reset();
+  el('query').hidden = true;
+  el('query-grant').hidden = true;
+  el('query-result').replaceChildren();
+  el('query-grant-status').replaceChildren();
+  for(const select of document.querySelectorAll('#query select, #query-grant select[name="user_id"], #query-grant select[name="connection_id"]')) select.replaceChildren();
   el('native-save').reset();
   el('native-save').hidden = true;
   for (const id of ['native-status','native-files','native-sql','native-history','native-connections']) el(id).replaceChildren();
@@ -48,8 +54,44 @@ async function refresh() {
       li.textContent=user.username+' · '+labels[user.role]+' · '+(user.enabled?'启用':'停用')+' · 空间 ID: '+user.id;
       el('users').append(li);
     }
+    const permissions=await api('query/grants');
+    if (generation !== workspaceGeneration || permissions.sources.length===0) return;
+    const form=el('query-grant');
+    for (const user of users) form.elements.user_id.add(new Option(user.username,user.id));
+    for (const source of permissions.sources) form.elements.connection_id.add(new Option(source.name,source.id));
+    const preview=()=>{el('query-grant-status').textContent=(permissions.grants[form.elements.user_id.value]||[]).includes(form.elements.connection_id.value)?'当前已授权':'当前未授权';};
+    form.onchange=preview;
+    preview();
+    form.hidden=false;
   }
 }
+el('query-refresh').addEventListener('click', async () => {
+  const generation=workspaceGeneration;
+  try {
+    const sources=await api('query/sources');
+    if(generation!==workspaceGeneration) return;
+    const form=el('query');
+    form.elements.connection_id.replaceChildren();
+    for(const source of sources) form.elements.connection_id.add(new Option(source.name,source.id));
+    form.hidden=sources.length===0;
+    el('query-result').textContent=sources.length?'':'当前账号没有获授权的只读连接。';
+  } catch(e) {if(generation===workspaceGeneration) el('query-result').textContent=e.message;}
+});
+el('query').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const generation=workspaceGeneration;
+  const form=event.currentTarget;
+  const button=form.querySelector('button');
+  button.disabled=true;
+  el('query-result').textContent='查询中…';
+  try {
+    const result=await api('query/run','POST',fields(form));
+    if(generation!==workspaceGeneration) return;
+    el('query-result').textContent=JSON.stringify(result,null,2);
+  } catch(e) {
+    if(generation===workspaceGeneration) el('query-result').textContent=e.message==='query_rejected'?'查询未执行或数据库拒绝了该语句。':e.message;
+  } finally {button.disabled=false;}
+});
 function nativeError(error, generation) {
   if (generation === workspaceGeneration) el('native-status').textContent = nativeMessages[error.message] || error.message;
 }
@@ -117,6 +159,7 @@ bind('login',async (v)=>{await api('login','POST',v);await refresh();});
 bind('workspace',async(v)=>{await api('workspace','PUT',v);});
 bind('create',async(v)=>{await api('users','POST',v);await refresh();});
 bind('update',async(v)=>{v.enabled=v.enabled===''?undefined:v.enabled==='yes';await api('users','PATCH',v);await refresh();});
+bind('query-grant',async(v)=>{v.enabled=v.enabled==='yes';await api('query/grants','PATCH',v);await refresh();});
 bind('password',async(v)=>{await api('password','POST',v);await refresh();});
 el('logout').addEventListener('click',async()=>{try{await api('logout','POST');await refresh();show('已退出');}catch(e){show(e.message);}});
 refresh().catch((e)=>show(e.message));

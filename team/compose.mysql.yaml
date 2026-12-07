@@ -1,0 +1,19 @@
+# Optional overlay. Attach the declared network only to trusted SQL services.
+services:
+  dbx-team:
+    environment:
+      DBX_TEAM_MYSQL_SOURCES_FILE: /run/secrets/dbx_team_mysql_sources
+    secrets:
+      - dbx_team_mysql_sources
+    networks:
+      - default
+      - team-mysql
+
+secrets:
+  dbx_team_mysql_sources:
+    file: ${DBX_TEAM_MYSQL_SOURCES_FILE:?Set DBX_TEAM_MYSQL_SOURCES_FILE to an external secret file}
+
+networks:
+  team-mysql:
+    external: true
+    name: ${DBX_TEAM_MYSQL_NETWORK:?Set DBX_TEAM_MYSQL_NETWORK to an isolated database network}

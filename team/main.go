@@ -61,16 +61,19 @@ type session struct {
 	expires  time.Time
 }
 type service struct {
-	mu          sync.Mutex
-	dir, origin string
-	secure      bool
-	users       map[string]account
-	sessions    map[[32]byte]session
-	failures    map[string]loginBudget
-	hashSlots   chan struct{}
-	dummy       account
-	native      nativeDirectory
-	audit       *slog.Logger
+	mu           sync.Mutex
+	dir, origin  string
+	secure       bool
+	users        map[string]account
+	sessions     map[[32]byte]session
+	failures     map[string]loginBudget
+	hashSlots    chan struct{}
+	dummy        account
+	native       nativeDirectory
+	audit        *slog.Logger
+	querySources querySources
+	queryAccess  queryGrants
+	querySlots   chan struct{}
 }
 type loginBudget struct {
 	used  int
@@ -391,6 +394,17 @@ func (s *service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveNative(w, r, user)
 		return
 	}
+	if path == "/api/team/query/run" && r.Method == "POST" {
+		s.mu.Lock()
+		user, ok := s.current(r)
+		s.mu.Unlock()
+		if !ok {
+			failure(w, 401, "login_required")
+			return
+		}
+		s.selectQuery(w, r, user)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	user, ok := s.current(r)
@@ -411,6 +425,10 @@ func (s *service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		response(w, 200, user.public())
 	case path == "/api/team/workspace":
 		s.workspace(w, r, user)
+	case path == "/api/team/query/sources" && r.Method == "GET":
+		response(w, 200, s.queryList(user, false))
+	case path == "/api/team/query/grants" && (r.Method == "GET" || r.Method == "PATCH"):
+		s.queryAdmin(w, r, user)
 	case path == "/api/team/users" && (r.Method == "GET" || r.Method == "POST" || r.Method == "PATCH"):
 		if user.Role != "admin" {
 			s.recordAudit(r, user.ID, "", "accounts.manage", "denied")
@@ -614,6 +632,9 @@ func main() {
 	}
 	s.native, e = loadNative(os.Getenv("DBX_TEAM_WORKERS_FILE"))
 	if e != nil {
+		log.Fatal(e)
+	}
+	if e = s.loadQuery(os.Getenv("DBX_TEAM_MYSQL_SOURCES_FILE")); e != nil {
 		log.Fatal(e)
 	}
 	s.audit = slog.New(slog.NewJSONHandler(os.Stdout, nil))
