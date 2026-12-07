@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -69,6 +70,7 @@ type service struct {
 	hashSlots   chan struct{}
 	dummy       account
 	native      nativeDirectory
+	audit       *slog.Logger
 }
 type loginBudget struct {
 	used  int
@@ -348,6 +350,7 @@ func (s *service) login(w http.ResponseWriter, r *http.Request) {
 	}
 	token := randomHex(32)
 	s.sessions[sha256.Sum256([]byte(token))] = session{name, now.Add(8 * time.Hour)}
+	s.recordAudit(r, a.ID, a.ID, "session.login", "success")
 	s.setCookie(w, token)
 	response(w, 200, a.public())
 }
@@ -399,6 +402,7 @@ func (s *service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && path == "/api/team/logout":
 		k, _ := userToken(r)
 		delete(s.sessions, k)
+		s.recordAudit(r, user.ID, user.ID, "session.logout", "success")
 		s.setCookie(w, "")
 		response(w, 200, map[string]bool{"ok": true})
 	case r.Method == "POST" && path == "/api/team/password":
@@ -409,15 +413,16 @@ func (s *service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.workspace(w, r, user)
 	case path == "/api/team/users" && (r.Method == "GET" || r.Method == "POST" || r.Method == "PATCH"):
 		if user.Role != "admin" {
+			s.recordAudit(r, user.ID, "", "accounts.manage", "denied")
 			failure(w, 403, "administrator_required")
 			return
 		}
-		s.manage(w, r)
+		s.manage(w, r, user)
 	default:
 		failure(w, 404, "route_not_enabled")
 	}
 }
-func (s *service) manage(w http.ResponseWriter, r *http.Request) {
+func (s *service) manage(w http.ResponseWriter, r *http.Request, actor account) {
 	if r.Method == "GET" {
 		list := make([]publicAccount, 0, len(s.users))
 		for _, a := range s.users {
@@ -447,6 +452,7 @@ func (s *service) manage(w http.ResponseWriter, r *http.Request) {
 			failure(w, 500, "persist_failed")
 			return
 		}
+		s.recordAudit(r, actor.ID, a.ID, "accounts.create", "success")
 		response(w, 201, a.public())
 		return
 	}
@@ -486,6 +492,7 @@ func (s *service) manage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if admins == 0 {
+		s.recordAudit(r, actor.ID, a.ID, "accounts.update", "denied_last_admin")
 		failure(w, 409, "last_admin")
 		return
 	}
@@ -494,6 +501,7 @@ func (s *service) manage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.revoke(name)
+	s.recordAudit(r, actor.ID, a.ID, "accounts.update", "success")
 	response(w, 200, a.public())
 }
 func (s *service) changePassword(w http.ResponseWriter, r *http.Request, u account) {
@@ -535,6 +543,7 @@ func (s *service) changePassword(w http.ResponseWriter, r *http.Request, u accou
 		return
 	}
 	s.revoke(u.Name)
+	s.recordAudit(r, u.ID, u.ID, "accounts.password_change", "success")
 	s.setCookie(w, "")
 	response(w, 200, map[string]bool{"ok": true})
 }
@@ -607,6 +616,7 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
+	s.audit = slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	h := http.Server{Addr: addr, Handler: http.HandlerFunc(s.serveHTTP), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	log.Fatal(fmt.Errorf("team listener stopped: %w", h.ListenAndServe()))
 }

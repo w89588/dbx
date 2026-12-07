@@ -176,6 +176,7 @@ func (s *service) serveNative(w http.ResponseWriter, r *http.Request, user accou
 		return
 	}
 	if r.Method != "GET" && user.Role == "viewer" {
+		s.recordAudit(r, user.ID, user.ID, "native.saved_sql.write", "denied")
 		failure(w, 403, "forbidden")
 		return
 	}
@@ -245,6 +246,18 @@ func (s *service) serveNative(w http.ResponseWriter, r *http.Request, user accou
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(b)
+		action := "native.saved_sql.read"
+		switch {
+		case path == "/api/history":
+			action = "native.history.read"
+		case path == "/api/connection/list":
+			action = "native.connections.read"
+		case r.Method == "POST":
+			action = "native.saved_sql.save"
+		case r.Method == "DELETE":
+			action = "native.saved_sql.delete"
+		}
+		s.recordAudit(r, user.ID, user.ID, action, "success")
 	case 400, 415, 422:
 		failure(w, 400, "invalid_input")
 	case 401:
