@@ -1,0 +1,22 @@
+# Developer preview. Bind to local host only; use HTTPS behind a trusted proxy for team use.
+services:
+  dbx-team:
+    build: .
+    environment:
+      DBX_TEAM_ORIGIN: http://127.0.0.1:4248
+      DBX_TEAM_ADMIN_PASSWORD_FILE: /run/secrets/dbx_team_initial_password
+    ports:
+      - "127.0.0.1:4248:4224"
+    secrets:
+      - dbx_team_initial_password
+    volumes:
+      - dbx-team-data:/team-data
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+secrets:
+  dbx_team_initial_password:
+    file: ${DBX_TEAM_PASSWORD_FILE:?Set DBX_TEAM_PASSWORD_FILE to an external secret file}
+volumes:
+  dbx-team-data: {}
