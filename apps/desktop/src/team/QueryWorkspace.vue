@@ -2,10 +2,10 @@
 import { onMounted, onUnmounted, ref } from "vue";
 import type { QueryRunner, QueryResult, QuerySource } from "./workbench";
 
-const props = defineProps<{ runner: QueryRunner }>();
+const props = defineProps<{ runner: QueryRunner; initialSql?: string }>();
 const sources = ref<QuerySource[]>([]);
 const source = ref("");
-const sql = ref("");
+const sql = ref(props.initialSql ?? "");
 const result = ref<QueryResult | null>(null);
 const message = ref("");
 const readingSources = ref(true);
@@ -25,8 +25,8 @@ async function loadSources() {
     const list = await props.runner.sources();
     if (ticket !== generation) return;
     sources.value = list;
-    source.value = list.some(item => item.id === previous) ? previous : list[0]?.id ?? "";
-    if (!source.value) {
+    source.value = list.some(item => item.id === previous) ? previous : props.initialSql === undefined ? list[0]?.id ?? "" : "";
+    if (!list.length) {
       sql.value = "";
       message.value = "当前账号没有获授权的 MySQL 数据源。";
     }
@@ -71,6 +71,7 @@ onUnmounted(() => { ++generation; });
     <form v-if="sources.length" @submit.prevent="run">
       <label>数据源
         <select v-model="source" :disabled="running" required @change="result = null; message = ''">
+          <option value="" disabled>请选择数据源</option>
           <option v-for="item in sources" :key="item.id" :value="item.id">{{ item.name }}</option>
         </select>
       </label>

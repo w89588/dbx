@@ -58,6 +58,8 @@ docker compose -p dbx-team -f compose.yaml -f "$HOME/dbx-team-plan-2/compose.wor
 
 ## DBX 团队工作台预览（可选）
 
+在「已保存 SQL」详情点击「在 MySQL 查询中打开」只会填入正文。必须手动选择已授权的数据源并点击执行；不会自动执行，也不修改原文件。离开查询栏目会清空编辑器和结果。「查询历史」只显示本人的原版 DBX 实例历史，团队 MySQL 的执行不写入该列表。
+
 从仓库根目录按锁文件安装依赖，然后编译独立的 Vue 入口：
 
 ```sh

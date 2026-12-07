@@ -23,6 +23,7 @@ const history = ref<History[]>([]);
 const filter = ref("");
 const selection = ref("");
 const sql = ref("");
+const queryInput = ref<string>();
 const loading = ref(true);
 const error = ref("");
 const opened = ref<LoadedFile | null>(null);
@@ -52,10 +53,16 @@ function clearFile() {
   fileStatus.value = "";
   fileBusy.value = false;
 }
-function change(next: typeof tab.value) {
+function change(next: typeof tab.value, initialSql?: string) {
+  if (next === tab.value && initialSql === undefined) return;
+  queryInput.value = next === "query" ? initialSql : undefined;
   tab.value = next;
   filter.value = "";
   clearFile();
+}
+function openInQuery() {
+  const savedSql = opened.value?.record.sql;
+  if (savedSql?.trim() && !draft.value && !fileBusy.value && !confirmDelete.value) change("query", savedSql);
 }
 async function reload() {
   const ticket = ++generation;
@@ -158,7 +165,7 @@ onUnmounted(() => { ++generation; ++selectionVersion; });
       <button type="button" :aria-pressed="tab === 'history'" @click="change('history')"><HistoryIcon :size="16" aria-hidden="true" /> 查询历史</button>
       <button type="button" :aria-pressed="tab === 'query'" @click="change('query')"><Database :size="16" aria-hidden="true" /> MySQL 查询</button>
     </nav>
-    <QueryWorkspace v-if="tab === 'query'" :runner="runner" />
+    <QueryWorkspace v-if="tab === 'query'" :runner="runner" :initial-sql="queryInput" />
     <template v-else>
     <input v-model="filter" type="search" aria-label="筛选当前栏目" placeholder="筛选当前栏目" autocomplete="off" />
     <p v-if="loading" role="status">正在读取当前账号的工作空间…</p>
@@ -193,6 +200,7 @@ onUnmounted(() => { ++generation; ++selectionVersion; });
       </form>
       <template v-else-if="selection">
         <pre aria-label="已保存 SQL 内容">{{ sql }}</pre>
+        <button v-if="opened?.record.sql.trim() && !confirmDelete" type="button" data-action="open-in-query" :disabled="fileBusy" @click="openInQuery">在 MySQL 查询中打开</button>
         <template v-if="canEdit">
           <button type="button" data-action="edit-file" :disabled="fileBusy" @click="editFile">编辑</button>
           <button v-if="!confirmDelete" type="button" data-action="delete-file" @click="confirmDelete = true">删除</button>
@@ -206,6 +214,7 @@ onUnmounted(() => { ++generation; ++selectionVersion; });
       <p v-if="fileStatus" role="status">{{ fileStatus }}</p>
     </template>
     <template v-else>
+      <p><small>仅显示当前私有 DBX 实例原有的查询历史。不包含团队 MySQL 查询。</small></p>
       <ul v-if="historyRows.length">
         <li v-for="row of historyRows" :key="row.id" class="team-history">
           <div><time>{{ row.executed_at }}</time><small>{{ row.success ? "成功" : "失败" }}</small></div>

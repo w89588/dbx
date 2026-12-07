@@ -56,7 +56,39 @@ try {
     await panel.getByText(user+" history",{exact:false}).waitFor();
     assert.equal(await panel.getByText(other+" history",{exact:false}).count(),0);
   };
+  const openSavedInQuery = async (user, withSources) => {
+    await tab(1);
+    await panel.getByRole("button",{name:"fixture",exact:true}).click();
+    const detail = panel.locator("pre").filter({hasText:new RegExp(user+" only","i")});
+    await detail.waitFor();
+    const original = await detail.textContent();
+    const requests = calls.filter(([,path])=>path === "/api/team/query/run").length;
+    const sources = page.waitForResponse(r=>r.url()===origin+"/api/team/query/sources");
+    if (withSources) {
+      // Stub only the source list in this worker-only fixture; real grant enforcement
+      // and execution are covered by smoke_mysql and smoke_workbench_query.
+      await page.route("**/api/team/query/sources",route=>route.fulfill({
+        json:[{id:"fixture",name:"MySQL fixture"}]
+      }),{times:1});
+    }
+    await panel.locator('[data-action="open-in-query"]').click();
+    assert.equal((await sources).status(),200);
+    const query = panel.locator(".team-query");
+    if (withSources) {
+      await query.locator("textarea").waitFor();
+      assert.equal(await query.locator("textarea").inputValue(),original);
+      assert.equal(await query.locator("select").inputValue(),"");
+      assert.equal(await query.locator('button[type="submit"]').isDisabled(),true);
+      await query.locator("select").selectOption("fixture");
+      assert.equal(await query.locator('button[type="submit"]').isEnabled(),true);
+    } else {
+      await query.locator("button").first().waitFor();
+      assert.equal(await query.locator("textarea").count(),0);
+    }
+    assert.equal(calls.filter(([,path])=>path === "/api/team/query/run").length,requests);
+  };
   await check("alice","bob");
+  await openSavedInQuery("alice",true);
   await tab(1);
   await panel.locator('[data-action="new-file"]').click();
   const save = async (target, name, text, code) => {
@@ -108,6 +140,8 @@ try {
   assert.equal(await panel.count(),0);
   assert.equal(await page.getByText("alice history",{exact:false}).count(),0);
   await check("bob","alice");
+  await openSavedInQuery("bob",false);
+  await openSavedInQuery("bob",true);
   await tab(1);
   await panel.getByRole("button",{name:"fixture",exact:true}).click();
   await panel.locator("pre").filter({hasText:/bob only/i}).waitFor();
