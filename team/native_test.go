@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -105,6 +106,48 @@ func TestNativeWorkspaceBoundaries(t *testing.T) {
 	write()
 	if _, err := loadNative(cfg); err == nil {
 		t.Fatal("duplicated worker password accepted")
+	}
+}
+
+func TestWorkerRenewsOnlyReads(t *testing.T) {
+	s, _ := setup(t)
+	c := signIn(t, s, "admin", pass)
+	var expected, logins, writes atomic.Int32
+	expected.Store(1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		good := string(rune('a' + expected.Load()))
+		if r.URL.Path == "/api/auth/login" {
+			logins.Add(1)
+			http.SetCookie(w, &http.Cookie{Name: "dbx_session", Value: good})
+			_, _ = w.Write([]byte("{}"))
+			return
+		}
+		if r.Method == "POST" {
+			writes.Add(1)
+		}
+		cookie, err := r.Cookie("dbx_session")
+		if err != nil || cookie.Value != good {
+			w.WriteHeader(401)
+			return
+		}
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer server.Close()
+	s.native = nativeDirectory{s.users["admin"].ID: {
+		origin: server.URL, password: pass, client: server.Client(), slot: make(chan struct{}, 1),
+	}}
+	p := nativePrefix + "saved-sql"
+	expect(t, req(s, "GET", p, "", "", c), 200)
+	expected.Add(1)
+	expect(t, req(s, "GET", p, "", "", c), 200)
+	if logins.Load() != 2 {
+		t.Fatal("stale read should trigger exactly one login")
+	}
+	expected.Add(1)
+	expect(t, req(s, "POST", p, "{}", domain, c), 503)
+	if logins.Load() != 2 || writes.Load() != 1 {
+		t.Fatal("stale write was replayed")
 	}
 }
 

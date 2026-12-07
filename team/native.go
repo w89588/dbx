@@ -207,23 +207,38 @@ func (s *service) serveNative(w http.ResponseWriter, r *http.Request, user accou
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	if worker.cookie == "" && !worker.authenticate(ctx) {
-		failure(w, 503, "workspace_worker_unavailable")
-		return
-	}
-	// The worker login can take time; never dispatch under a session that was
-	// revoked or changed while waiting. In-flight operations are not rolled back.
-	s.mu.Lock()
-	current, valid := s.current(r)
-	s.mu.Unlock()
-	if !valid || current != user {
-		failure(w, 401, "login_required")
-		return
-	}
-	res, err := worker.send(ctx, r.Method, path, body, worker.cookie)
-	if err != nil {
-		failure(w, 503, "workspace_worker_unavailable")
-		return
+	var res *http.Response
+	for attempt := 0; ; attempt++ {
+		if worker.cookie == "" && !worker.authenticate(ctx) {
+			failure(w, 503, "workspace_worker_unavailable")
+			return
+		}
+		// Login can take time; recheck after every worker login. In-flight
+		// operations are not rolled back.
+		s.mu.Lock()
+		current, valid := s.current(r)
+		s.mu.Unlock()
+		if !valid || current != user {
+			failure(w, 401, "login_required")
+			return
+		}
+		var err error
+		res, err = worker.send(ctx, r.Method, path, body, worker.cookie)
+		if err != nil {
+			failure(w, 503, "workspace_worker_unavailable")
+			return
+		}
+		if res.StatusCode != 401 {
+			break
+		}
+		worker.cookie = ""
+		_ = res.Body.Close()
+		// Restart can invalidate a worker session. Retry reads at most once;
+		// never automatically send a change a second time.
+		if attempt != 0 || r.Method != "GET" {
+			failure(w, 503, "workspace_worker_unavailable")
+			return
+		}
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
@@ -260,9 +275,6 @@ func (s *service) serveNative(w http.ResponseWriter, r *http.Request, user accou
 		s.recordAudit(r, user.ID, user.ID, action, "success")
 	case 400, 415, 422:
 		failure(w, 400, "invalid_input")
-	case 401:
-		worker.cookie = ""
-		failure(w, 503, "workspace_worker_unavailable")
 	default:
 		failure(w, 502, "workspace_operation_failed")
 	}

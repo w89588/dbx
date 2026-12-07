@@ -143,10 +143,13 @@ def smoke(team_image, worker_image):
             assert after is None
             verify(base,"bob",bob)
             docker("restart", names[2])
-            # A worker restart invalidates its native cookie; do not replay a write.
-            api(base, files, cookie=bob, expected=503)
+            ip = docker("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", names[2])
+            # Wait for the restarted upstream server, not merely Docker's process start.
+            wait_for(lambda: api("http://" + ip + ":4224", "/api/auth/login", "POST",
+                                 {"password": worker_pass["bob"]}))
+            # A worker restart invalidates its native cookie; a read refreshes it.
             verify(base,"bob",bob)
-            print("PASS: real DBX files/history A/B isolation, scoped viewer, admin isolation, restart persistence")
+            print("PASS: real DBX files/history/connection summaries A/B isolation, scoped viewer, admin isolation, restart persistence")
         finally:
             for name in names:
                 docker("rm", "-f", name, check=False)

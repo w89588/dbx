@@ -30,6 +30,7 @@ python3 smoke_docker.py dbx-team:local-control-plane
 - 把部署机维护的 JSON Secret **只读**挂载到网关，将路径设为 `DBX_TEAM_WORKERS_FILE`，然后重启网关。格式为 `{"<32 位十六进制空间 ID>":{"origin":"http://dbx-alice:4224","password":"<独立随机口令>"}}`。不要把实际 Secret 放进 Git、镜像或 Compose 文件。不要挂载网关数据卷或 Secret 到工作实例。
 - 公开入口只开放 `GET /api/team/native/connections`（ID、名称和数据库类型）、`GET /api/team/native/history`（最近 100 条的基本信息）、`GET/POST /api/team/native/saved-sql` 和 `GET/DELETE /api/team/native/saved-sql/{id}`。浏览器不接触连接配置、内部口令或会话，也不能选择其他空间。编辑或管理员只能写本人的空间，只读不能写；未绑定实例则拒绝，不回退到公共实例。历史只能读取现有记录。停用或改角色会拒绝旧会话的后续请求，不会回滚已在执行的操作。
 - 验收命令：`python3 smoke_native.py dbx-team:local-control-plane t8y2/dbx:0.6.78`。需提前在本机加载两个镜像。脚本使用临时网络、账号和卷，不操作现有容器。
+- 已用上游发布的 v0.6.78 Linux 镜像做过 A/B 双实例验收：两边用相同记录 ID 但不同内容，SQL、历史和连接摘要互不串读；管理员不能代读；切换为只读会撤销旧会话并禁止删除；重启工作实例后数据仍保留。网关只自动重试被旧会话拒绝的读取，不重放写入。
 
 ## 正式版的技术边界与开发顺序
 
