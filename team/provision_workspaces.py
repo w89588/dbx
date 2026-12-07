@@ -90,7 +90,7 @@ def provision(output, owners, previous=None):
         volumes[volume] = {}
         services["dbx-team"]["networks"].append(network)
         env = output / (worker + ".env")
-        create_file(env, f"DBX_PASSWORD={pwd}\nDBX_WEB_CAPTCHA=off\n")
+        create_file(env, f"DBX_PASSWORD={pwd}\nDBX_WEB_CAPTCHA=off\nDBX_DISABLE_PASSWORD_VIEWER=true\n")
         services[worker] = {
             "image": IMAGE,
             "env_file": [str(env)],

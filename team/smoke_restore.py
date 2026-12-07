@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from provision_workspaces import IMAGE, key, provision
+from smoke_native import wait_for
 from smoke_provision import call, wait_ready
 
 TOOLS = "python:3.12-slim"
@@ -123,13 +124,57 @@ def fixture_sql(container, text, check=True):
                   input=text, check=check)
 
 
+def worker_api(stack, owner, plan, database_network=None):
+    cid = stack.compose("ps", "-q", key(owner)).stdout.strip()
+    assert cid
+    network_info = json.loads(docker("inspect", "--format", "{{json .NetworkSettings.Networks}}",
+                                     cid).stdout)
+    assert len(network_info) == 1
+    ip = next(iter(network_info.values()))["IPAddress"]
+    endpoint = "http://" + ip + ":4224"
+    if database_network:
+        # Synthetic re-connect test only. Do not change the generated production plan
+        # or expose the worker to a browser or other users.
+        docker("network", "connect", database_network, cid)
+    credentials = json.loads((plan.parent / "workers.json").read_text(encoding="utf-8"))
+    _, auth = wait_for(lambda: call(endpoint, "POST", "/api/auth/login",
+                                    {"password": credentials[owner]["password"]}))
+    assert auth
+    cookie = auth.split(";", 1)[0]
+    return lambda method, path, data=None: call(endpoint, method, path, data, cookie)[0]
+
+
+def verify_private_connection(stack, ids, network, reader, initial=None):
+    alice = worker_api(stack, ids["alice"], stack.plan, network)
+    bob = worker_api(stack, ids["bob"], stack.plan)
+    connection_id = "restored-private-mysql"
+    if initial:
+        alice("POST", "/api/connection/save", {"configs": [{
+            "id": connection_id, "name": "Alice private MySQL", "db_type": "mysql",
+            "host": initial, "database": "sample", "port": 3306, "username": "dbx_reader",
+            "read_only": True, "password": reader, "save_password": True,
+        }]})
+    records = alice("GET", "/api/connection/list")
+    item, = [entry for entry in records if entry["id"] == connection_id]
+    assert not any(entry["id"] == connection_id for entry in bob("GET", "/api/connection/list"))
+    assert reader not in json.dumps(item), "native list must not expose the fixture secret"
+    # Use only the credential reference returned by this worker. The test never
+    # sends the database password in a connect request or reseeds it after restore.
+    assert item["password"].startswith("__DBX_SAVED_CREDENTIAL__:")
+    alice("POST", "/api/connection/connect", {"config": item})
+    result = alice("POST", "/api/query/execute", {
+        "connectionId": connection_id, "database": "sample", "sql": "SELECT id FROM items"
+    })
+    assert [[str(value) for value in row] for row in result["rows"]] == [["73"]]
+
+
 def exercise(image):
     if not image.startswith("dbx-team:"):
         raise ValueError("use a locally built dbx-team image")
     for tag in (image, IMAGE, TOOLS, MYSQL):
         docker("image", "inspect", tag)
     token = "dbxrestore" + secrets.token_hex(8)
-    network, db = token + "-net", token + "-mysql"
+    network, private_network, db = token + "-net", token + "-private", token + "-mysql"
     password, rootpass, reader = (secrets.token_urlsafe(24) for _ in range(3))
     sources = json.dumps({"fixture": {"name": "MySQL fixture", "host": db, "port": "3306",
                          "database": "sample", "username": "dbx_reader", "password": reader,
@@ -144,6 +189,8 @@ def exercise(image):
             docker("network", "create", "--internal", network)
             docker("run", "-d", "--rm", "--pull=never", "--name", db, "--network", network,
                    "--env", "MYSQL_ROOT_PASSWORD=" + rootpass, MYSQL)
+            docker("network", "create", "--internal", private_network)
+            docker("network", "connect", "--alias", db, private_network, db)
             for _ in range(80):
                 if fixture_sql(db, "SELECT 1;", check=False).returncode == 0:
                     break
@@ -191,6 +238,7 @@ def exercise(image):
                         assert result["rows"] == [["73"]]
 
             verify(source)
+            verify_private_connection(source, ids, private_network, reader, initial=db)
             _, old_session = source.login("alice")
             source.compose("stop")
             assert not source.compose("ps", "-q", "--status", "running").stdout.strip()
@@ -228,6 +276,8 @@ def exercise(image):
             target.start()
             target.api("GET", "native/saved-sql/same-file", cookie=old_session, status=401)
             verify(target)
+            verify_private_connection(target, ids, private_network, reader)
+            print("PASS: native private MySQL connection reused only its restored credential reference", flush=True)
             print("PASS: three fresh restored volumes, relocated worker map, stable user IDs and separate SQL;"
                   " real MySQL grant and revocation retained", flush=True)
         finally:
@@ -236,7 +286,8 @@ def exercise(image):
                 docker("volume", "rm", volume, check=False)
             source.compose("down", "-v", check=False)
             docker("rm", "-f", db, check=False)
-            docker("network", "rm", network, check=False)
+            for test_network in (network, private_network):
+                docker("network", "rm", test_network, check=False)
 
 
 if __name__ == "__main__":
