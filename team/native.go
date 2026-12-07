@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -169,6 +171,64 @@ func (worker *nativeWorker) authenticate(ctx context.Context) bool {
 	return false
 }
 
+const savedFilePrefix = "/api/saved-sql/"
+
+var savedFileVersion = regexp.MustCompile(`^"[0-9a-f]{64}"$`)
+
+func fileETag(payload []byte) string {
+	return fmt.Sprintf(`"%x"`, sha256.Sum256(payload))
+}
+
+func checkedFilePath(method, path string, body []byte) string {
+	if method == "DELETE" && strings.HasPrefix(path, savedFilePrefix) {
+		return path
+	}
+	if method != "POST" || path != "/api/saved-sql" {
+		return ""
+	}
+	// Match Rust's exact JSON field name; Go's case-insensitive struct
+	// decoding must not validate a different ID from the actual upstream write.
+	var fields map[string]json.RawMessage
+	var id string
+	if json.Unmarshal(body, &fields) != nil || json.Unmarshal(fields["id"], &id) != nil ||
+		!nativeID.MatchString(id) || id == "folders" {
+		return ""
+	}
+	return savedFilePrefix + id
+}
+
+// The caller holds the worker's serial slot throughout check and mutation.
+// This coordinates team requests, not a separate operator writing directly to DBX.
+func (worker *nativeWorker) checkFileVersion(ctx context.Context, path, match, absent string) (int, string) {
+	res, err := worker.send(ctx, "GET", path, nil, worker.cookie)
+	if err != nil {
+		return 503, "workspace_worker_unavailable"
+	}
+	defer res.Body.Close()
+	if res.StatusCode == 401 {
+		worker.cookie = ""
+		return 503, "workspace_worker_unavailable"
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
+	if res.StatusCode != 200 || err != nil || len(body) > 4<<20 {
+		return 502, "invalid_workspace_response"
+	}
+	var file *struct {
+		ID      string `json:"id"`
+		Default bool   `json:"isDefaultQuery"`
+	}
+	if json.Unmarshal(body, &file) != nil || (file != nil && savedFilePrefix+file.ID != path) {
+		return 502, "invalid_workspace_response"
+	}
+	if absent == "*" && file == nil {
+		return 0, ""
+	}
+	if file == nil || absent == "*" || file.Default || match != fileETag(body) {
+		return 412, "saved_sql_changed"
+	}
+	return 0, ""
+}
+
 func (s *service) serveNative(w http.ResponseWriter, r *http.Request, user account) {
 	path, ok := nativeRoute(r)
 	if !ok || r.URL.RawQuery != "" {
@@ -198,6 +258,16 @@ func (s *service) serveNative(w http.ResponseWriter, r *http.Request, user accou
 			return
 		}
 	}
+	match, absent := r.Header.Get("If-Match"), r.Header.Get("If-None-Match")
+	checkPath := ""
+	if r.Method != "GET" && (match != "" || absent != "") {
+		checkPath = checkedFilePath(r.Method, path, body)
+		if checkPath == "" || (absent != "" && (absent != "*" || r.Method != "POST" || match != "")) ||
+			(match != "" && !savedFileVersion.MatchString(match)) {
+			failure(w, 400, "invalid_input")
+			return
+		}
+	}
 	select {
 	case worker.slot <- struct{}{}:
 		defer func() { <-worker.slot }()
@@ -221,6 +291,20 @@ func (s *service) serveNative(w http.ResponseWriter, r *http.Request, user accou
 		if !valid || current != user {
 			failure(w, 401, "login_required")
 			return
+		}
+		if checkPath != "" {
+			if status, code := worker.checkFileVersion(ctx, checkPath, match, absent); status != 0 {
+				s.recordAudit(r, user.ID, user.ID, "native.saved_sql.write", "rejected")
+				failure(w, status, code)
+				return
+			}
+			s.mu.Lock()
+			current, valid := s.current(r)
+			s.mu.Unlock()
+			if !valid || current != user {
+				failure(w, 401, "login_required")
+				return
+			}
 		}
 		var err error
 		res, err = worker.send(ctx, r.Method, path, body, worker.cookie)
@@ -260,6 +344,9 @@ func (s *service) serveNative(w http.ResponseWriter, r *http.Request, user accou
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if r.Method == "GET" && strings.HasPrefix(path, savedFilePrefix) && string(bytes.TrimSpace(b)) != "null" {
+			w.Header().Set("ETag", fileETag(b))
+		}
 		_, _ = w.Write(b)
 		action := "native.saved_sql.read"
 		switch {

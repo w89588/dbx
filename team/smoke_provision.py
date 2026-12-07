@@ -160,6 +160,8 @@ def smoke(image, dist=None, win_node=None, playwright=None, chromium=None):
                         "execution_time_ms":1,"success":True
                     }},cookie)
             if dist:
+                admin = login("admin")
+                api("PATCH", "users", {"username":"bob","role":"viewer"}, admin)
                 script = Path(__file__).resolve().with_name("smoke_workbench.mjs")
                 windows_path = subprocess.check_output(["wslpath","-w",str(script)],text=True).strip()
                 subprocess.run([win_node, windows_path], input=json.dumps({

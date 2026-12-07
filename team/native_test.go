@@ -173,3 +173,15 @@ func TestWorkerDoesNotFollowRedirect(t *testing.T) {
 		t.Fatal("redirect logged in")
 	}
 }
+
+func TestConditionalSavedFileUsesExactUpstreamIdentifier(t *testing.T) {
+	got := checkedFilePath("POST", "/api/saved-sql", []byte(`{"id":"actual", "ID":"different"}`))
+	if got != "/api/saved-sql/actual" {
+		t.Fatal("conditional check must use the ID decoded by DBX")
+	}
+	for _, body := range []string{`{"ID":"uppercase"}`, `{"id":"folders"}`, `{"id":null}`} {
+		if checkedFilePath("POST", "/api/saved-sql", []byte(body)) != "" {
+			t.Fatal("invalid conditional save target")
+		}
+	}
+}

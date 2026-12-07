@@ -20,12 +20,12 @@ function recoverWorkspace() { refresh().catch(error => { if (error !== obsolete)
 
 const nativeMessages = {workspace_worker_unavailable:'此账号尚未配置独立 DBX 空间，或独立实例暂不可用。',workspace_busy:'独立实例正在处理请求，请稍后重试。'};
 function show(text) { el('status').textContent = text; }
-async function api(path, method='GET', body) {
+async function api(path, method='GET', body, options={}) {
   const generation = workspaceGeneration;
   const unscoped = path === 'login' || path === 'me';
   const context = unscoped ? '' : workspaceContext;
   if (!unscoped && !context) throw obsolete;
-  const headers = body === undefined ? {} : {'Content-Type':'application/json'};
+  const headers = {...options.headers, ...(body === undefined ? {} : {'Content-Type':'application/json'})};
   if (context) headers['X-DBX-Team-Context'] = context;
   const response = await fetch('/api/team/'+path, {method, headers, cache:'no-store', body:body===undefined ? undefined : JSON.stringify(body)});
   const value = await response.json();
@@ -37,7 +37,7 @@ async function api(path, method='GET', body) {
     }
     throw Error(value.error || '请求失败');
   }
-  return value;
+  return options.withVersion ? [value, response.headers.get('ETag')] : value;
 }
 function resetWorkspace() {
   ++workspaceGeneration;
@@ -70,9 +70,9 @@ function mountWorkbench(generation) {
   if (typeof workbench?.mount !== 'function') return;
   // The Vue view receives narrowly scoped read functions, not an API client.
   // Never read a new browser account with a previously mounted view.
-  const read = async path => {
+  const read = async (path, options) => {
     if (generation !== workspaceGeneration) throw obsolete;
-    try { return await api('native/' + path); }
+    try { return await api('native/' + path, 'GET', undefined, options); }
     catch (error) {
       if (error === obsolete) throw error;
       throw Error(nativeMessages[error.message] || '无法读取工作空间，请刷新重试。');
@@ -94,14 +94,39 @@ function mountWorkbench(generation) {
       throw safe;
     }
   };
+  const filePath = id => {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || id === 'folders') throw Error('invalid_input');
+    return 'native/saved-sql/' + id;
+  };
+  const changeFile = async (path, method, body, version) => {
+    if (generation !== workspaceGeneration) throw obsolete;
+    const headers = version ? {'If-Match':version} : {'If-None-Match':'*'};
+    try { await api(path, method, body, {headers}); }
+    catch (error) {
+      if (error === obsolete) throw error;
+      throw Error(error.message === 'saved_sql_changed'
+        ? '文件已变更，请重新打开后再修改。'
+        : '无法保存或删除文件，请刷新后确认。');
+    }
+  };
   disposeWorkbench = workbench.mount(el('team-read-workbench'), {
     connections: () => read('connections'),
     library: () => read('saved-sql'),
     history: () => read('history'),
-    file: id => /^[A-Za-z0-9_-]{1,128}$/.test(id) ? read('saved-sql/' + id) : Promise.resolve(null)
+    file: async id => {
+      const path = filePath(id);
+      const [record, version] = await read(path.slice('native/'.length), {withVersion:true});
+      if (!record) return null;
+      return {record, version: version ?? ''};
+    },
   }, {
     sources: () => query('query/sources', 'GET'),
     run: (id, sql) => query('query/run', 'POST', {connection_id: id, sql}),
+  }, workspaceRole === 'viewer' ? undefined : {
+    save: (file, version) => changeFile('native/saved-sql', 'POST', file, version),
+    remove: (id, version) => version
+      ? changeFile(filePath(id), 'DELETE', undefined, version)
+      : Promise.reject(Error('invalid_input')),
   });
   el('team-native-legacy').hidden = true;
   el('team-query-legacy').hidden = true;

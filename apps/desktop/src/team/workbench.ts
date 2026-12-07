@@ -10,7 +10,21 @@ export interface WorkspaceReader {
   connections(): Promise<Connection[]>;
   history(): Promise<History[]>;
   library(): Promise<{ files: SavedFile[]; folders: Folder[] }>;
-  file(id: string): Promise<{ sql: string } | null>;
+  file(id: string): Promise<LoadedFile | null>;
+}
+
+export interface FileRecord extends SavedFile {
+  sql: string;
+  createdAt: string;
+  updatedAt: string;
+  connectionId: string;
+  database: string;
+  isDefaultQuery?: boolean;
+}
+export interface LoadedFile { record: FileRecord; version: string }
+export interface FileEditor {
+  save(record: FileRecord, version?: string): Promise<void>;
+  remove(id: string, version: string): Promise<void>;
 }
 
 export interface QuerySource { id: string; name: string }
@@ -20,8 +34,8 @@ export interface QueryRunner {
   run(connectionId: string, sql: string): Promise<QueryResult>;
 }
 
-export function mount(element: HTMLElement, reader: WorkspaceReader, runner: QueryRunner): () => void {
-  const app = createApp(Workbench, { reader, runner });
+export function mount(element: HTMLElement, reader: WorkspaceReader, runner: QueryRunner, editor?: FileEditor): () => void {
+  const app = createApp(Workbench, { reader, runner, editor });
   app.mount(element);
   return () => app.unmount();
 }

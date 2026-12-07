@@ -10,14 +10,20 @@ const browser = await chromium.launch({headless:true, executablePath});
 let release;
 const held = new Promise(resolve => { release = resolve; });
 try {
-  const page = await browser.newPage();
+  const page = await (await browser.newContext()).newPage();
   const errors = [], calls = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("request", r => {
     const path = new URL(r.url()).pathname;
-    if (path.startsWith("/api/")) calls.push([r.method(),path]);
+    if (path.startsWith("/api/")) calls.push([r.method(),path,r.headers()]);
   });
-  await page.goto(origin);
+  for (let attempt=0; ; attempt++) {
+    try { await page.goto(origin); break; }
+    catch (err) {
+      if (attempt === 5 || !err.message.includes("ERR_CONNECTION_REFUSED")) throw err;
+      await setTimeout(600);
+    }
+  }
   const logIn = async user => {
     await page.locator("#login [name=username]").fill(user);
     await page.locator("#login [name=password]").fill(password);
@@ -51,6 +57,41 @@ try {
     assert.equal(await panel.getByText(other+" history",{exact:false}).count(),0);
   };
   await check("alice","bob");
+  await tab(1);
+  await panel.locator('[data-action="new-file"]').click();
+  const save = async (target, name, text, code) => {
+    const form=target.locator(".team-file-edit");
+    await form.locator("[name=fileName]").fill(name);
+    await form.locator("[name=fileSql]").fill(text);
+    const response=target.page().waitForResponse(r=>r.url()===origin+"/api/team/native/saved-sql"&&r.request().method()==="POST");
+    await form.locator("[type=submit]").click();
+    assert.equal((await response).status(),code);
+  };
+  const edit = async (target,name) => {
+    await target.getByRole("button",{name,exact:true}).click();
+    await target.locator('[data-action="edit-file"]').click();
+  };
+  await save(panel,"private scratch","SELECT 17",200);
+  const extra=await page.context().newPage();
+  await extra.goto(origin);
+  const extraPanel=extra.locator(".team-read");
+  await extraPanel.locator("nav button").nth(1).click();
+  await edit(extraPanel,"private scratch");
+  await edit(panel,"private scratch");
+  await save(panel,"private renamed","SELECT 18",200);
+  await save(extraPanel,"stale name","SELECT 99",412);
+  await extraPanel.locator(".team-file-edit [name=fileSql]").waitFor();
+  assert.equal(await extraPanel.locator(".team-file-edit [name=fileSql]").inputValue(),"SELECT 99");
+  await extra.close();
+  await panel.getByRole("button",{name:"private renamed",exact:true}).click();
+  await panel.locator("pre").filter({hasText:"SELECT 18"}).waitFor();
+  await panel.locator('[data-action="delete-file"]').click();
+  const deleted=page.waitForResponse(r=>r.request().method()==="DELETE"&&r.url().includes("/api/team/native/saved-sql/"));
+  await panel.locator('[data-action="confirm-delete"]').click();
+  assert.equal((await deleted).status(),200);
+  await panel.getByRole("button",{name:"private renamed",exact:true}).waitFor({state:"detached"});
+  await panel.getByRole("button",{name:"fixture",exact:true}).waitFor();
+  await tab(2);
   let capture;
   const captured = new Promise(resolve => { capture = resolve; });
   await page.route("**/api/team/native/saved-sql/same-file", async route => {
@@ -68,6 +109,11 @@ try {
   assert.equal(await page.getByText("alice history",{exact:false}).count(),0);
   await check("bob","alice");
   await tab(1);
+  await panel.getByRole("button",{name:"fixture",exact:true}).click();
+  await panel.locator("pre").filter({hasText:/bob only/i}).waitFor();
+  assert.equal(await panel.locator("[data-action='new-file'],[data-action='edit-file'],[data-action='delete-file']").count(),0);
+  await tab(2);
+  await tab(1);
   release();
   await page.waitForLoadState("networkidle");
   assert.equal(await panel.locator("pre").count(),0);
@@ -76,8 +122,13 @@ try {
   assert.deepEqual(await page.evaluate(() => [Object.keys(localStorage),Object.keys(sessionStorage)]),[[],[]]);
   const db = calls.filter(([,path])=>path.startsWith("/api/team/native/"));
   assert.ok(db.length >= 8);
-  assert.ok(db.every(([method,path])=>method==="GET" && /^\/api\/team\/native\/(connections|history|saved-sql(?:\/same-file)?)$/.test(path)));
+  const writes=db.filter(([method])=>method!=="GET");
+  assert.deepEqual(writes.map(([method])=>method),["POST","POST","DELETE"]);
+  assert.equal(writes[0][2]["if-none-match"],"*");
+  assert.match(writes[1][2]["if-match"],/^"[0-9a-f]{64}"$/);
+  assert.match(writes[2][2]["if-match"],/^"[0-9a-f]{64}"$/);
+  assert.ok(db.every(([,path])=>/^\/api\/team\/native\/(connections|history|saved-sql(?:\/[A-Za-z0-9_-]+)?)$/.test(path)));
   assert.ok(calls.every(([,path])=>path.startsWith("/api/team/")));
   assert.deepEqual(errors,[]);
-  console.log("PASS: Chromium workbench, real A/B connection lists, saved SQL/history, tab filtering, logout and delayed response isolation, only allowlisted reads");
+  console.log("PASS: Chromium workbench, real A/B connection lists, saved SQL/history, tab filtering, conditional private create/edit/delete, viewer read-only and late response isolation");
 } finally { release(); await browser.close(); }

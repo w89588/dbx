@@ -10,9 +10,9 @@ import sqlite from "../../public/icons/database/sqlite.svg";
 import redis from "../../public/icons/database/redis.svg";
 import mongodb from "../../public/icons/database/mongodb.svg";
 import QueryWorkspace from "./QueryWorkspace.vue";
-import type { Connection, Folder, History, QueryRunner, SavedFile, WorkspaceReader } from "./workbench";
+import type { Connection, FileEditor, Folder, History, LoadedFile, QueryRunner, SavedFile, WorkspaceReader } from "./workbench";
 
-const props = defineProps<{ reader: WorkspaceReader; runner: QueryRunner }>();
+const props = defineProps<{ reader: WorkspaceReader; runner: QueryRunner; editor?: FileEditor }>();
 const logos = new Map(Object.entries({ mysql, postgres, sqlite, redis, mongodb }));
 const icon = (kind: string) => logos.get(databaseIconAssetName(kind) ?? "");
 const tab = ref<"connections" | "saved" | "history" | "query">("connections");
@@ -25,6 +25,13 @@ const selection = ref("");
 const sql = ref("");
 const loading = ref(true);
 const error = ref("");
+const opened = ref<LoadedFile | null>(null);
+const draft = ref<{name:string; sql:string; source:LoadedFile | null} | null>(null);
+const fileStatus = ref("");
+const confirmDelete = ref(false);
+const fileBusy = ref(false);
+const canEdit = computed(() => !!props.editor && !!opened.value?.version && !opened.value.record.isDefaultQuery);
+
 let generation = 0;
 let selectionVersion = 0;
 const matches = (s: string) => s.toLowerCase().includes(filter.value.trim().toLowerCase());
@@ -35,20 +42,26 @@ const savedRows = computed(() => sorted(files.value).filter(row => matches(row.n
 const historyRows = computed(() => history.value.filter(row => matches(row.sql)));
 const pieces = (text: string) => splitSearchMatchSegments(text, filter.value.trim());
 
+function clearFile() {
+  ++selectionVersion;
+  selection.value = "";
+  sql.value = "";
+  opened.value = null;
+  draft.value = null;
+  confirmDelete.value = false;
+  fileStatus.value = "";
+  fileBusy.value = false;
+}
 function change(next: typeof tab.value) {
   tab.value = next;
   filter.value = "";
-  ++selectionVersion;
-  selection.value = "";
-  sql.value = "";
+  clearFile();
 }
 async function reload() {
   const ticket = ++generation;
-  ++selectionVersion;
+  clearFile();
   loading.value = true;
   error.value = "";
-  selection.value = "";
-  sql.value = "";
   connections.value = [];
   files.value = [];
   folders.value = [];
@@ -72,14 +85,61 @@ async function reload() {
   }
 }
 async function inspect(row: SavedFile) {
-  const ticket = ++selectionVersion;
+  clearFile();
+  const ticket = selectionVersion;
   selection.value = row.id;
   sql.value = "读取中…";
   try {
     const detail = await props.reader.file(row.id);
-    if (ticket === selectionVersion) sql.value = detail?.sql ?? "这条 SQL 已不存在。";
+    if (ticket !== selectionVersion) return;
+    opened.value = detail;
+    sql.value = detail?.record.sql ?? "这条 SQL 已不存在。";
   } catch (e) {
     if (ticket === selectionVersion) sql.value = e instanceof Error ? e.message : "读取失败。";
+  }
+}
+function newFile() {
+  clearFile();
+  draft.value = {name:"", sql:"", source:null};
+}
+function editFile() {
+  const current=opened.value;
+  if (!current || !canEdit.value) return;
+  draft.value={name:current.record.name, sql:current.record.sql, source:current};
+  fileStatus.value="";
+}
+async function storeFile() {
+  const input=draft.value;
+  if (!input || !props.editor || !input.name.trim() || !input.sql.trim() || fileBusy.value) return;
+  const now=new Date().toISOString();
+  const basis=input.source?.record ?? {id:crypto.randomUUID(), createdAt:now, connectionId:"", database:""};
+  const ticket=selectionVersion;
+  fileBusy.value=true;
+  fileStatus.value="";
+  try {
+    await props.editor.save({...basis,name:input.name.trim(),sql:input.sql,updatedAt:now},input.source?.version);
+    if (ticket !== selectionVersion) return;
+    await reload();
+  } catch(e) {
+    if (ticket === selectionVersion) fileStatus.value=e instanceof Error ? e.message : "保存失败。";
+  } finally {
+    if (ticket === selectionVersion) fileBusy.value=false;
+  }
+}
+async function deleteFile() {
+  const current=opened.value;
+  if (!current || !canEdit.value || !props.editor || fileBusy.value || !confirmDelete.value) return;
+  const ticket=selectionVersion;
+  fileBusy.value=true;
+  fileStatus.value="";
+  try {
+    await props.editor.remove(current.record.id,current.version);
+    if (ticket !== selectionVersion) return;
+    await reload();
+  } catch(e) {
+    if (ticket === selectionVersion) fileStatus.value=e instanceof Error ? e.message : "删除失败。";
+  } finally {
+    if (ticket === selectionVersion) fileBusy.value=false;
   }
 }
 onMounted(reload);
@@ -89,7 +149,7 @@ onUnmounted(() => { ++generation; ++selectionVersion; });
 <template>
   <section class="team-read" aria-label="DBX 只读工作台">
     <header>
-      <div><strong>DBX 工作台</strong> <small>只读预览</small></div>
+      <div><strong>DBX 工作台</strong> <small>团队预览</small></div>
       <button v-if="tab !== 'query'" type="button" :disabled="loading" @click="reload"><RefreshCw :size="15" aria-hidden="true" /> 刷新</button>
     </header>
     <nav aria-label="工作台栏目">
@@ -114,9 +174,10 @@ onUnmounted(() => { ++generation; ++selectionVersion; });
       <p v-else>没有匹配的连接。</p>
     </template>
     <template v-else-if="tab === 'saved'">
+      <button v-if="editor" type="button" data-action="new-file" :disabled="fileBusy" @click="newFile">新建 SQL 文件</button>
       <ul v-if="savedRows.length">
         <li v-for="row of savedRows" :key="row.id">
-          <button type="button" :aria-pressed="selection === row.id" @click="inspect(row)">
+          <button type="button" :disabled="fileBusy" :aria-pressed="selection === row.id" @click="inspect(row)">
             <FileCode :size="16" aria-hidden="true" />
             <span><template v-for="(piece, i) of pieces(row.name)" :key="i"><mark v-if="piece.matched">{{ piece.text }}</mark><template v-else>{{ piece.text }}</template></template></span>
             <small v-if="folderName(row.folderId)">{{ folderName(row.folderId) }}</small>
@@ -124,7 +185,25 @@ onUnmounted(() => { ++generation; ++selectionVersion; });
         </li>
       </ul>
       <p v-else>没有匹配的 SQL。</p>
-      <pre v-if="selection" aria-label="已保存 SQL 内容">{{ sql }}</pre>
+      <form v-if="draft" class="team-file-edit" @submit.prevent="storeFile">
+        <label>文件名 <input v-model="draft.name" name="fileName" :disabled="fileBusy" maxlength="120" required></label>
+        <label>SQL <textarea v-model="draft.sql" name="fileSql" :disabled="fileBusy" maxlength="32768" rows="6" required /></label>
+        <button type="submit" :disabled="fileBusy">保存文件</button>
+        <button type="button" :disabled="fileBusy" @click="draft = null; fileStatus = ''">取消</button>
+      </form>
+      <template v-else-if="selection">
+        <pre aria-label="已保存 SQL 内容">{{ sql }}</pre>
+        <template v-if="canEdit">
+          <button type="button" data-action="edit-file" :disabled="fileBusy" @click="editFile">编辑</button>
+          <button v-if="!confirmDelete" type="button" data-action="delete-file" @click="confirmDelete = true">删除</button>
+          <div v-else>
+            <p>确认删除当前私有 SQL 文件？</p>
+            <button type="button" data-action="confirm-delete" :disabled="fileBusy" @click="deleteFile">确认删除</button>
+            <button type="button" :disabled="fileBusy" @click="confirmDelete = false; fileStatus = ''">取消</button>
+          </div>
+        </template>
+      </template>
+      <p v-if="fileStatus" role="status">{{ fileStatus }}</p>
     </template>
     <template v-else>
       <ul v-if="historyRows.length">
@@ -156,4 +235,7 @@ button:disabled { opacity:.6; cursor:wait; }
 input { box-sizing:border-box; width:100%; }
 pre { white-space:pre-wrap; margin:.5rem 0; }
 .team-history { display:block; }
+.team-file-edit, .team-file-edit label { display:grid; gap:.5rem; margin:.5rem 0; }
+.team-file-edit button { justify-self:start; }
+textarea { color:inherit; background:Canvas; font-family:monospace; }
 </style>
