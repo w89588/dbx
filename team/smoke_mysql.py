@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real MySQL test. No existing database, volume or credentials are touched."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -89,10 +90,12 @@ def smoke(image, mysql_image, dist=None, win_node=None, playwright=None, chromiu
             base=start_team()
             admin=login(base,"admin")
             member={}
-            for user in ("alice","bob"):
-                account,_=api(base,"/api/team/users","POST",{"username":user,"role":"viewer","password":password},cookie=admin,expected=201)
+            def add_member(user, actor_cookie):
+                account,_=api(base,"/api/team/users","POST",{"username":user,"role":"editor","password":password},cookie=actor_cookie,expected=201)
                 member[user]=account["id"]
-            alice,bob=login(base,"alice"),login(base,"bob")
+
+            add_member("alice",admin)
+            alice=login(base,"alice")
             endpoint="/api/team/query/"
             valid={"connection_id":"fixture","sql":"SELECT id,name FROM items"}
             grant={"user_id":member["alice"],"connection_id":"fixture","enabled":True}
@@ -100,7 +103,44 @@ def smoke(image, mysql_image, dist=None, win_node=None, playwright=None, chromiu
             api(base,endpoint+"grants","PATCH",grant,cookie=alice,expected=403)
             api(base,endpoint+"grants","PATCH",grant,cookie=admin)
             assert api(base,endpoint+"sources",cookie=alice)[0]==[{"id":"fixture","name":"MySQL fixture"}]
+            # A real in-flight query acts as a witness that creating Bob did
+            # not restart the single team app or invalidate Alice's session.
+            # MySQL's process list confirms the query is running, rather than
+            # assuming a thread reaching the HTTP client means it has started.
+            workspace="/api/team/workspace"
+            alice_draft={"draft_sql":"SELECT 'alice private scratch';"}
+            api(base,workspace,"PUT",alice_draft,cookie=alice)
+            identity=docker("inspect","-f","{{.Id}} {{.State.StartedAt}}",team)
+            slow={**valid,"sql":"SELECT SLEEP(4) AS onboarding_witness, name FROM items"}
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                running=executor.submit(api,base,endpoint+"run","POST",slow,cookie=alice)
+                for _ in range(40):
+                    if sql("SELECT COUNT(*) FROM information_schema.PROCESSLIST "
+                           "WHERE USER='dbx_reader' AND INFO LIKE '%onboarding_witness%';")=="1":
+                        break
+                    assert not running.done(), "fixture query completed before MySQL could confirm it was active"
+                    time.sleep(.05)
+                else:
+                    raise AssertionError("could not observe an active read during onboarding")
+                add_member("bob",admin)
+                assert not running.done(), "new member was not created before Alice's query finished"
+                assert running.result(timeout=8)[0]["rows"]==[["0","fixture-original"]]
+            assert docker("inspect","-f","{{.Id}} {{.State.StartedAt}}",team)==identity
+            assert api(base,"/api/team/me",cookie=alice)[0]["id"]==member["alice"]
+            bob=login(base,"bob")
+            assert api(base,workspace,cookie=bob)[0]=={"draft_sql":""}
+            bob_draft={"draft_sql":"SELECT 'bob private scratch';"}
+            api(base,workspace,"PUT",bob_draft,cookie=bob)
+            assert api(base,workspace,cookie=alice)[0]==alice_draft
             assert api(base,endpoint+"sources",cookie=bob)[0]==[]
+            for enabled in (False,True):
+                updated,_=api(base,"/api/team/users","PATCH",{"username":"bob","enabled":enabled},cookie=admin)
+                assert updated["id"]==member["bob"] and updated["enabled"] is enabled
+                api(base,"/api/team/me",cookie=bob,expected=401)
+                assert api(base,workspace,cookie=alice)[0]==alice_draft
+            bob=login(base,"bob")
+            assert api(base,workspace,cookie=bob)[0]==bob_draft
+            print("PASS: one team app container, new member added during a real in-flight read, previous session and private drafts preserved across onboarding and suspension")
             api(base,endpoint+"run","POST",valid,cookie=bob,expected=403)
             api(base,endpoint+"run","POST",valid,cookie=admin,expected=403)
             api(base,endpoint+"run","POST",{**valid,"host":"ignored.invalid"},cookie=alice,expected=400)
@@ -115,7 +155,7 @@ def smoke(image, mysql_image, dist=None, win_node=None, playwright=None, chromiu
             api(base,endpoint+"run","POST",{**valid,"connection_id":"untrusted"},cookie=alice,expected=422)
             logs=docker("logs",team)
             assert '"connection_id":"fixture"' in logs and '"outcome":"success"' in logs
-            for private in (password,reader,valid["sql"],"fixture-original"):
+            for private in (password,reader,valid["sql"],slow["sql"],alice_draft["draft_sql"],"fixture-original"):
                 assert private not in logs
             docker("rm","-f",team)
             base=start_team()

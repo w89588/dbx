@@ -41,6 +41,10 @@ python3 smoke_docker.py dbx-team:local-control-plane
 - 独立复测：`python3 -B smoke_mysql.py dbx-team:local-control-plane mysql:8.4.13`。脚本用独立临时卷及合成数据，不连接现有数据库。
 - Compose 部署可用 `docker compose -f compose.yaml -f compose.mysql.yaml up --build -d`。环境中提供 `DBX_TEAM_PASSWORD_FILE`、`DBX_TEAM_MYSQL_SOURCES_FILE` 和预先建好的专用 Docker 网络名 `DBX_TEAM_MYSQL_NETWORK`；基础 Compose 不会主动接入任何数据库网络。
 
+### 单应用容器：新增和停用成员不中断其他用户
+
+账号、个人草稿和团队 MySQL 只读查询不依赖原版 DBX 工作实例。管理员增加成员后，新成员可以立即登录，无需重启团队容器或让其他成员重新登录。使用合成 MySQL 数据的冒烟测试会在已有成员的查询实际运行期间创建新成员，检查旧会话、查询结果及各自草稿。停用新成员会撤销其旧会话；重新启用保留原 ID 和草稿，不影响其他成员。这不等于完整的单容器团队版：原版 DBX 私有连接、已保存 SQL 与原版查询历史仍依赖下节中的独立工作实例；预览的多容器开通流程仍需要运维应用 Compose 计划。
+
 ## 批量生成用户工作空间
 
 先由团队管理员创建账号，从账号列表取得不变的空间 ID。在 Linux Docker 主机或 WSL 的 Linux 文件系统中生成新计划。以下是新部署的示例，扩容现有部署时必须保持原 Compose 项目名和原数据卷：
