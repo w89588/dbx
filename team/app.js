@@ -104,6 +104,7 @@ function mountWorkbench(generation) {
     try { await api(path, method, body, {headers}); }
     catch (error) {
       if (error === obsolete) throw error;
+      if (error.message === 'saved_sql_library_full') throw Error('已达到私有 SQL 收藏的容量上限，请删除不再使用的文件后重试。');
       throw Error(error.message === 'saved_sql_changed'
         ? '文件已变更，请重新打开后再修改。'
         : '无法保存或删除文件，请刷新后确认。');
@@ -205,8 +206,18 @@ async function loadNative() {
   el('native-sql').replaceChildren();
   try {
     const library = await api('native/saved-sql');
-    const history = await api('native/history');
-    const connections = await api('native/connections');
+    let unavailable = false;
+    const optional = async path => {
+      if (generation !== workspaceGeneration) throw obsolete;
+      try { return await api('native/' + path); }
+      catch (error) {
+        if (error === obsolete) throw error;
+        unavailable = true;
+        return [];
+      }
+    };
+    const history = await optional('history');
+    const connections = await optional('connections');
     if (generation !== workspaceGeneration) return;
     el('native-files').replaceChildren();
     el('native-history').replaceChildren();
@@ -235,7 +246,7 @@ async function loadNative() {
       el('native-history').append(item);
     }
     el('native-save').hidden = workspaceRole === 'viewer';
-    el('native-status').textContent = '已加载独立空间。';
+    el('native-status').textContent = unavailable ? '已加载私有 SQL；原版 DBX 连接或历史暂不可用。' : '已加载独立空间。';
   } catch (e) { nativeError(e, generation); }
 }
 el('native-refresh').addEventListener('click', loadNative);
@@ -245,7 +256,7 @@ el('native-save').addEventListener('submit', async (event) => {
   const v = fields(event.currentTarget), time = new Date().toISOString();
   if (!v.name.trim() || !v.sql.trim()) return;
   try {
-    await api('native/saved-sql','POST',{id:crypto.randomUUID(), connectionId:'', name:v.name.trim(), database:'', sql:v.sql, createdAt:time, updatedAt:time});
+    await api('native/saved-sql','POST',{id:crypto.randomUUID(), connectionId:'', name:v.name.trim(), database:'', sql:v.sql, createdAt:time, updatedAt:time}, {headers:{'If-None-Match':'*'}});
     if (generation !== workspaceGeneration) return;
     el('native-save').reset();
     await loadNative();

@@ -153,13 +153,20 @@ def smoke(image, mysql_image, dist=None, win_node=None, playwright=None, chromiu
             api(base,endpoint+"run","POST",{**valid,"connection_id":"unsafe"},cookie=alice,expected=422)
             api(base,endpoint+"grants","PATCH",{**grant,"connection_id":"untrusted"},cookie=admin)
             api(base,endpoint+"run","POST",{**valid,"connection_id":"untrusted"},cookie=alice,expected=422)
+            library = "/api/team/native/saved-sql"
+            saved = {"id":"restart-sql","name":"Private restart fixture","sql":"SELECT 'private-restart-marker'"}
+            api(base,library,"POST",saved,cookie=alice,extra_headers={"If-None-Match":"*"})
+            assert api(base,library+"/restart-sql",cookie=bob)[0] is None
+            assert api(base,library+"/restart-sql",cookie=admin)[0] is None
             logs=docker("logs",team)
             assert '"connection_id":"fixture"' in logs and '"outcome":"success"' in logs
-            for private in (password,reader,valid["sql"],slow["sql"],alice_draft["draft_sql"],"fixture-original"):
+            for private in (password,reader,valid["sql"],slow["sql"],alice_draft["draft_sql"],saved["sql"],"fixture-original"):
                 assert private not in logs
             docker("rm","-f",team)
             base=start_team()
             admin,alice=login(base,"admin"),login(base,"alice")
+            assert api(base,library+"/restart-sql",cookie=alice)[0]["sql"]==saved["sql"]
+            print("PASS: private SQL survives team container replacement and stays private without a stock DBX worker")
             api(base,endpoint+"run","POST",valid,cookie=alice)
             api(base,endpoint+"grants","PATCH",{**grant,"enabled":False},cookie=admin)
             api(base,endpoint+"run","POST",valid,cookie=alice,expected=403)

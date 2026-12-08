@@ -16,8 +16,10 @@ def docker(*args, check=True):
     return subprocess.run(["docker", *args], capture_output=True, text=True, check=check).stdout.strip()
 
 
-def api(base, path, method="GET", data=None, *, cookie=None, expected=200, origin="https://team-test.invalid"):
+def api(base, path, method="GET", data=None, *, cookie=None, expected=200, origin="https://team-test.invalid", extra_headers=None):
     headers = {"Origin": origin, "Accept": "application/json"}
+    if extra_headers:
+        headers.update(extra_headers)
     if cookie:
         headers["Cookie"] = cookie
     if data is not None:
@@ -114,7 +116,7 @@ def smoke(team_image, worker_image):
             _, bob = team_login(base, "bob")
             native = "/api/team/native/"
             files = native + "saved-sql"
-            api(base, files, cookie=admin, expected=503)
+            assert api(base, files, cookie=admin)[0] == {"files": [], "folders": []}
             for name, cookie in (("alice", alice), ("bob", bob)):
                 row = {"id":"same-id","connectionId":"","database":"","name":name,"sql":"select '"+name+" SQL';",
                        "createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}

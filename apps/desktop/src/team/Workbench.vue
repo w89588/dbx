@@ -25,7 +25,7 @@ const selection = ref("");
 const sql = ref("");
 const queryInput = ref<string>();
 const loading = ref(true);
-const error = ref("");
+const errors = ref<Partial<Record<"connections" | "saved" | "history", string>>>({});
 const opened = ref<LoadedFile | null>(null);
 const draft = ref<{name:string; sql:string; source:LoadedFile | null} | null>(null);
 const fileStatus = ref("");
@@ -68,28 +68,29 @@ async function reload() {
   const ticket = ++generation;
   clearFile();
   loading.value = true;
-  error.value = "";
+  errors.value = {};
   connections.value = [];
   files.value = [];
   folders.value = [];
   history.value = [];
-  try {
-    // The private DBX worker serves one request at a time.
-    const list = await props.reader.connections();
+  async function load<T>(section: "connections" | "saved" | "history", read: () => Promise<T>, apply: (result: T) => void) {
     if (ticket !== generation) return;
-    const library = await props.reader.library();
-    if (ticket !== generation) return;
-    const entries = await props.reader.history();
-    if (ticket !== generation) return;
-    connections.value = list;
+    try {
+      const result = await read();
+      if (ticket === generation) apply(result);
+    } catch (e) {
+      if (ticket === generation) errors.value[section] = e instanceof Error ? e.message : "无法读取当前栏目，请刷新重试。";
+    }
+  }
+  // Legacy workers serialize requests. One optional section failing must
+  // not disable the local library or other sections.
+  await load("saved", props.reader.library, library => {
     files.value = library.files;
     folders.value = library.folders;
-    history.value = entries;
-  } catch (e) {
-    if (ticket === generation) error.value = e instanceof Error ? e.message : "工作空间尚未加载。";
-  } finally {
-    if (ticket === generation) loading.value = false;
-  }
+  });
+  await load("connections", props.reader.connections, list => { connections.value = list; });
+  await load("history", props.reader.history, entries => { history.value = entries; });
+  if (ticket === generation) loading.value = false;
 }
 async function inspect(row: SavedFile) {
   clearFile();
@@ -169,7 +170,7 @@ onUnmounted(() => { ++generation; ++selectionVersion; });
     <template v-else>
     <input v-model="filter" type="search" aria-label="筛选当前栏目" placeholder="筛选当前栏目" autocomplete="off" />
     <p v-if="loading" role="status">正在读取当前账号的工作空间…</p>
-    <p v-else-if="error" role="status">{{ error }}</p>
+    <p v-else-if="errors[tab]" role="status">{{ errors[tab] }}</p>
     <template v-else-if="tab === 'connections'">
       <ul v-if="connectionRows.length">
         <li v-for="row of connectionRows" :key="row.id">

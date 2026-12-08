@@ -74,7 +74,7 @@ func TestNativeWorkspaceBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, req(s, "GET", nativePrefix+"saved-sql", "", "", nil), 401)
-	expect(t, req(s, "GET", nativePrefix+"saved-sql", "", "", admin), 503)
+	expect(t, req(s, "GET", nativePrefix+"saved-sql", "", "", admin), 200)
 	for _, test := range []struct {
 		cookie *http.Cookie
 		user   string

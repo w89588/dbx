@@ -22,6 +22,19 @@ try {
     await page.locator("#account").waitFor();
   };
   const query=member.locator(".team-query");
+  const workbench=member.locator(".team-read");
+  const goSaved=()=>workbench.locator("nav").getByRole("button",{name:"已保存 SQL"}).click();
+  const writeFile=async (action,name,sql)=>{
+    await workbench.locator('[data-action="'+action+'"]').click();
+    await workbench.locator('[name=fileName]').fill(name);
+    await workbench.locator('[name=fileSql]').fill(sql);
+    const response=member.waitForResponse(r=>r.url()===origin+"/api/team/native/saved-sql"&&r.request().method()==="POST");
+    await workbench.locator("form button[type=submit]").click();
+    assert.equal((await response).status(),200);
+    await workbench.getByRole("button",{name,exact:true}).waitFor();
+  };
+  const savedBefore="Temporary Alice SQL";
+  const savedAfter="Alice persistent SQL";
   const goQuery=()=>member.locator(".team-read nav").getByRole("button",{name:/MySQL/}).click();
   const allowed=()=>query.locator("select").selectOption({label:"MySQL fixture"});
   const execute=async(sql,expected)=>{
@@ -52,6 +65,23 @@ try {
   await allow(true);
   await member.goto(origin);
   await login(member,"alice");
+  await goSaved();
+  await writeFile("new-file",savedBefore,"SELECT 10");
+  await workbench.getByRole("button",{name:savedBefore,exact:true}).click();
+  await workbench.locator('[data-action="edit-file"]').waitFor();
+  await writeFile("edit-file",savedAfter,select);
+  await workbench.getByRole("button",{name:savedAfter,exact:true}).click();
+  await workbench.locator('[data-action="open-in-query"]').click();
+  assert.equal(await query.locator("textarea").inputValue(),select);
+  assert.equal(await query.locator("table").count(),0);
+  await goSaved();
+  await writeFile("new-file",savedBefore,"SELECT 20");
+  await workbench.getByRole("button",{name:savedBefore,exact:true}).click();
+  await workbench.locator('[data-action="delete-file"]').click();
+  const deletion=member.waitForResponse(r=>r.url().startsWith(origin+"/api/team/native/saved-sql/")&&r.request().method()==="DELETE");
+  await workbench.locator('[data-action="confirm-delete"]').click();
+  assert.equal((await deletion).status(),200);
+  await workbench.getByRole("button",{name:savedBefore,exact:true}).waitFor({state:"detached"});
   await goQuery();
   await allowed();
   await execute(select,200);
@@ -81,6 +111,9 @@ try {
   assert.equal(await Promise.race([captured,setTimeout(8000,false,{ref:false})]),true);
   await logout();
   await login(member,"bob");
+  await goSaved();
+  await workbench.locator('[data-action="new-file"]').waitFor();
+  assert.equal(await workbench.getByRole("button",{name:savedAfter,exact:true}).count(),0);
   await goQuery();
   release();
   await member.waitForLoadState("networkidle");
@@ -88,5 +121,5 @@ try {
   assert.equal(await query.getByText("fixture-original",{exact:false}).count(),0);
   assert.deepEqual(await member.evaluate(()=>[Object.keys(localStorage),Object.keys(sessionStorage)]),[[],[]]);
   assert.deepEqual(errors,[]);
-  console.log("PASS: real Chromium/MySQL workbench, structured results, NULL/empty distinction, grants/revocation, write refusal, no cross-login late response");
+  console.log("PASS: real Chromium private file create/edit/delete and account isolation, MySQL workbench, structured results, NULL/empty distinction, grants/revocation, write refusal, no cross-login late response");
 } finally {release();await browser.close();}

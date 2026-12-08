@@ -242,6 +242,10 @@ func (s *service) serveNative(w http.ResponseWriter, r *http.Request, user accou
 	}
 	worker := s.native[user.ID]
 	if worker == nil {
+		if path == "/api/saved-sql" || strings.HasPrefix(path, savedFilePrefix) {
+			s.localLibrary(w, r, user, path)
+			return
+		}
 		failure(w, 503, "workspace_worker_unavailable")
 		return
 	}
