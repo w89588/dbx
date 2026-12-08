@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func localSQLRequest(s *service, method, suffix, body, version string, cookie *http.Cookie) *httptest.ResponseRecorder {
@@ -92,5 +93,71 @@ func TestLocalLibraryIsolationAndPersistence(t *testing.T) {
 	post(a, body, "*", 500)
 	if after, _ := os.ReadFile(path); string(after) != "{" {
 		t.Fatal("overwrote unreadable library")
+	}
+}
+
+func TestLocalLibraryPausedSaveDoesNotBlockOtherAccount(t *testing.T) {
+	s, dir := setup(t)
+	admin := signIn(t, s, "admin", pass)
+	create(t, s, admin, "alice", "editor")
+	create(t, s, admin, "bob", "editor")
+	a := signIn(t, s, "alice", pass)
+	b := signIn(t, s, "bob", pass)
+	owner := s.users["alice"]
+	const body = `{"id":"fixture","name":"Fixture","sql":"SELECT 10"}`
+	staged, resume := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-resume:
+		default:
+			close(resume)
+		}
+	}()
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		r := httptest.NewRequest("POST", domain+nativePrefix+"saved-sql", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("If-None-Match", "*")
+		r.AddCookie(a)
+		w := httptest.NewRecorder()
+		s.localLibrary(w, r, owner, "/api/saved-sql", func(path string, data []byte) (string, error) {
+			close(staged)
+			<-resume
+			return stageFile(path, data)
+		})
+		result <- w
+	}()
+	select {
+	case <-staged:
+	case <-time.After(3 * time.Second):
+		t.Fatal("owner A never reached staging")
+	}
+
+	other := make(chan []*httptest.ResponseRecorder, 1)
+	go func() {
+		other <- []*httptest.ResponseRecorder{
+			req(s, "GET", "/api/team/query/sources", "", "", b),
+			localSQLRequest(s, "POST", "", body, "*", b),
+			req(s, "PATCH", "/api/team/users", `{"username":"alice","enabled":false}`, domain, admin),
+		}
+	}()
+	select {
+	case results := <-other:
+		for _, r := range results {
+			expect(t, r, 200)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("paused save blocked another member or administrator")
+	}
+	close(resume)
+	select {
+	case r := <-result:
+		expect(t, r, 401)
+	case <-time.After(3 * time.Second):
+		t.Fatal("revoked save did not return")
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "workspaces", owner.ID))
+	if err != nil || len(entries) != 0 {
+		t.Fatal("revoked save published data or left a temporary file", err)
 	}
 }

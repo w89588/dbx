@@ -62,6 +62,7 @@ type session struct {
 }
 type service struct {
 	mu           sync.Mutex
+	libraryLocks sync.Map // immutable account ID -> *sync.Mutex
 	dir, origin  string
 	secure       bool
 	users        map[string]account
@@ -110,12 +111,11 @@ func newAccount(name, password, role string) (account, error) {
 	a.Hash = hex.EncodeToString(h)
 	return a, nil
 }
-func atomicFile(path string, data []byte) error {
+func stageFile(path string, data []byte) (string, error) {
 	f, e := os.CreateTemp(filepath.Dir(path), ".dbx-temp-*")
 	if e != nil {
-		return e
+		return "", e
 	}
-	defer os.Remove(f.Name())
 	if _, e = f.Write(data); e == nil {
 		e = f.Sync()
 	}
@@ -124,9 +124,18 @@ func atomicFile(path string, data []byte) error {
 		e = c
 	}
 	if e != nil {
-		return e
+		_ = os.Remove(f.Name())
+		return "", e
 	}
-	return os.Rename(f.Name(), path)
+	return f.Name(), nil
+}
+func atomicFile(path string, data []byte) error {
+	tmp, err := stageFile(path, data)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	return os.Rename(tmp, path)
 }
 func (s *service) persist(next map[string]account) error {
 	b, e := json.Marshal(stateFile{1, next})

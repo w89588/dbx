@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -62,7 +63,14 @@ func validLocalSQL(file localSQL) bool {
 		file.ConnectionID == "" && file.Database == ""
 }
 
-func (s *service) localLibrary(w http.ResponseWriter, r *http.Request, u account, route string) {
+func (s *service) librarySession(r *http.Request, u account) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, valid := s.current(r)
+	return valid && current == u
+}
+
+func (s *service) localLibrary(w http.ResponseWriter, r *http.Request, u account, route string, stage func(string, []byte) (string, error)) {
 	var file localSQL
 	if r.Method == "POST" {
 		if !decode(w, r, &file, 128<<10) {
@@ -92,12 +100,15 @@ func (s *service) localLibrary(w http.ResponseWriter, r *http.Request, u account
 		}
 	}
 
-	// Hold the same lock as account changes so a suspended session cannot save.
-	// The volume lock also prevents two service processes writing this store.
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	current, valid := s.current(r)
-	if !valid || current != u {
+	// Serialize compare-and-save only for this owner. Readers use the
+	// immutable snapshot published by rename and never see staged data.
+	if r.Method != "GET" {
+		value, _ := s.libraryLocks.LoadOrStore(u.ID, &sync.Mutex{})
+		ownerLock := value.(*sync.Mutex)
+		ownerLock.Lock()
+		defer ownerLock.Unlock()
+	}
+	if !s.librarySession(r, u) {
 		failure(w, 401, "login_required")
 		return
 	}
@@ -110,6 +121,10 @@ func (s *service) localLibrary(w http.ResponseWriter, r *http.Request, u account
 	}
 	entry, exists := rows[id]
 	if r.Method == "GET" {
+		if !s.librarySession(r, u) {
+			failure(w, 401, "login_required")
+			return
+		}
 		if route == "/api/saved-sql" {
 			type summary struct {
 				ID   string `json:"id"`
@@ -155,8 +170,29 @@ func (s *service) localLibrary(w http.ResponseWriter, r *http.Request, u account
 		failure(w, 413, "saved_sql_library_full")
 		return
 	}
-	if err = os.MkdirAll(root, 0700); err == nil {
-		err = atomicFile(path, data)
+	if err = os.MkdirAll(root, 0700); err != nil {
+		failure(w, 500, "persist_failed")
+		return
+	}
+	tmp, err := stage(path, data)
+	if err != nil {
+		failure(w, 500, "persist_failed")
+		return
+	}
+	defer os.Remove(tmp)
+
+	// The final publish and session check are ordered against account
+	// changes. Reading, encoding, writing, fsync and responses stay outside
+	// the account lock, so an unrelated user does not wait on those steps.
+	s.mu.Lock()
+	current, valid := s.current(r)
+	if valid && current == u {
+		err = os.Rename(tmp, path)
+	}
+	s.mu.Unlock()
+	if !valid || current != u {
+		failure(w, 401, "login_required")
+		return
 	}
 	if err != nil {
 		failure(w, 500, "persist_failed")
